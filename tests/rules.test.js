@@ -55,20 +55,30 @@ test('skipped last night -> same suggestion as last night, last active 2 nights 
   const last = R.lastActiveBefore(e, night(5));
   assert.equal(R.nightsBetween(last.night, night(5)), 2);
 });
-test('answered "Nothing / not sure" -> suggests a rest night', () => {
+test('answered "Not sure" -> suggests a rest night', () => {
   const e = log([[3, 'skin', 'used', 'exfoliant'], [4, 'skin', 'unsure']]);
   assert.deepEqual(R.skinSuggestion(e, night(5)), { kind: 'rest' });
+});
+test('answered "Nothing" (saved as skipped) -> same product as before, no rest night', () => {
+  const e = log([[3, 'skin', 'used', 'exfoliant'], [4, 'skin', 'skipped']]);
+  assert.deepEqual(R.skinSuggestion(e, night(5)), { kind: 'product', slot: 'retinoid' });
+});
+test('several skipped nights in a row keep the same suggestion', () => {
+  const e = log([[1, 'skin', 'used', 'retinoid'], [2, 'skin', 'skipped'], [3, 'skin', 'skipped'], [4, 'skin', 'skipped']]);
+  assert.deepEqual(R.skinSuggestion(e, night(5)), { kind: 'product', slot: 'exfoliant' });
 });
 test('after unsure + rest night, alternation resumes from the last known active', () => {
   const e = log([[3, 'skin', 'used', 'exfoliant'], [4, 'skin', 'unsure'], [5, 'skin', 'skipped']]);
   assert.deepEqual(R.skinSuggestion(e, night(6)), { kind: 'product', slot: 'retinoid' });
 });
-test('no history at all -> suggests the BHA', () => {
-  assert.deepEqual(R.skinSuggestion([], night(5)), { kind: 'product', slot: 'exfoliant' });
+test('no product used yet -> asks which one to start with', () => {
+  assert.deepEqual(R.skinSuggestion([], night(5)), { kind: 'start' });
+  const onlySkips = log([[4, 'skin', 'skipped']]);
+  assert.deepEqual(R.skinSuggestion(onlySkips, night(5)), { kind: 'start' });
 });
 
 console.log('Opening the app');
-test('last night has no entry -> asks about last night first', () => {
+test('only last night missing -> asks about last night first', () => {
   const e = log([[3, 'skin', 'used', 'exfoliant']]);
   assert.equal(R.openingSheet(e, at(5, 21)), 'last-night');
 });
@@ -80,6 +90,20 @@ test('a missing entry is never treated as a skip', () => {
 test('during the day, still asks about a missing last night', () => {
   const e = log([[3, 'skin', 'used', 'exfoliant']]);
   assert.equal(R.openingSheet(e, at(5, 10)), 'last-night');
+});
+test('gap of 2+ nights -> no question, continues the sequence', () => {
+  const e = log([[2, 'skin', 'used', 'exfoliant']]);
+  assert.equal(R.openingSheet(e, at(5, 21)), 'tonight');
+  assert.deepEqual(R.skinSuggestion(e, night(5)), { kind: 'product', slot: 'retinoid' });
+  assert.equal(R.nightsBetween(R.lastActiveBefore(e, night(5)).night, night(5)), 3);
+});
+test('gap of 2+ nights during the day -> no sheet at all', () => {
+  const e = log([[2, 'skin', 'used', 'exfoliant']]);
+  assert.equal(R.openingSheet(e, at(5, 10)), null);
+});
+test('first use with no history -> no last-night question, tonight sheet in the evening', () => {
+  assert.equal(R.openingSheet([], at(5, 21)), 'tonight');
+  assert.equal(R.openingSheet([], at(5, 10)), null);
 });
 test('during the day with last night logged -> no sheet', () => {
   const e = log([[4, 'skin', 'used', 'exfoliant']]);

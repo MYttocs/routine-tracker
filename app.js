@@ -53,7 +53,7 @@ function timeOf(entry) {
 
 function entryText(entry) {
   if (entry.kind === 'skipped') return 'Skipped / rest night';
-  if (entry.kind === 'unsure') return 'Nothing / not sure';
+  if (entry.kind === 'unsure') return 'Not sure';
   return entry.product;
 }
 
@@ -269,12 +269,13 @@ function lastActiveText(night) {
   const last = R.lastActiveBefore(state.entries, night);
   if (!last) return 'No actives logged yet';
   const n = R.nightsBetween(last.night, night);
-  const when = n === 1 ? 'yesterday' : `${n} nights ago`;
+  const when = n === 1 ? 'yesterday' : `${n} days ago`;
   return `Last active: ${R.SLOTS[last.slot].short}, ${when}`;
 }
 
-// State A: last night has no entry, so ask before suggesting anything.
+// State A: only last night is missing, so ask before suggesting anything.
 // The answer is a fact about the past, so it's saved without a warning.
+// "Nothing" is a skipped night; "Not sure" leads to a rest night.
 function showLastNight() {
   const night = R.addDays(today(), -1);
   const answer = (kind, slot) => () => {
@@ -291,16 +292,40 @@ function showLastNight() {
     buttons: [
       { text: R.SLOTS.retinoid.short, onClick: answer('used', 'retinoid') },
       { text: R.SLOTS.exfoliant.short, onClick: answer('used', 'exfoliant') },
-      { text: 'Nothing / not sure', onClick: answer('unsure', null) },
+      { text: 'Nothing', onClick: answer('skipped', null) },
+      { text: 'Not sure', onClick: answer('unsure', null) },
     ],
   });
 }
 
-// State B: tonight's skincare.
-function showTonight() {
+// First use: no product logged yet, so ask which one to start with.
+function showStart() {
   const night = today();
-  const suggestion = R.skinSuggestion(state.entries, night);
+  showSheet({
+    tone: 'skin', label: 'Tonight',
+    title: 'Which one do you want to start with?',
+    buttons: [
+      ...['exfoliant', 'retinoid'].map((slot) => ({
+        text: R.SLOTS[slot].product,
+        onClick: () => showTonight(slot),
+      })),
+      { text: 'Rest night tonight', onClick: () => logAndClose({ routine: 'skin', kind: 'skipped', night }) },
+    ],
+  });
+}
+
+// State B: tonight's skincare. `chosen` is the product picked on first use.
+function showTonight(chosen = null) {
+  const night = today();
+  const suggestion = chosen
+    ? { kind: 'product', slot: chosen }
+    : R.skinSuggestion(state.entries, night);
   const skip = { text: 'Skipped / rest night', onClick: () => logAndClose({ routine: 'skin', kind: 'skipped', night }) };
+
+  if (suggestion.kind === 'start') {
+    showStart();
+    return;
+  }
 
   if (suggestion.kind === 'rest') {
     showSheet({
@@ -322,19 +347,19 @@ function showTonight() {
     buttons: [
       { text: 'Used it', style: 'primary', onClick: () => logSkinProduct(night, suggestion.slot) },
       skip,
-      { text: 'Used something else', onClick: () => showOtherSkin(night, [otherSkin(suggestion.slot)]) },
+      { text: 'Used something else', onClick: () => showOtherSkin(night, [otherSkin(suggestion.slot)], chosen) },
     ],
   });
 }
 
-function showOtherSkin(night, slots) {
+function showOtherSkin(night, slots, chosen = null) {
   showSheet({
     tone: 'skin', label: 'Tonight',
     title: 'Used something else',
     hint: 'Which one did you actually use?',
     buttons: [
       ...slots.map((slot) => ({ text: R.SLOTS[slot].product, onClick: () => logSkinProduct(night, slot) })),
-      { text: 'Back', style: 'quiet', onClick: showTonight },
+      { text: 'Back', style: 'quiet', onClick: () => showTonight(chosen) },
     ],
   });
 }

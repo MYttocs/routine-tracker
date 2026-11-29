@@ -25,8 +25,12 @@ the name they were logged with. The hair ratio is `MOISTURE_PER_PROTEIN`.
 
 - A night ends at 4:00 am. Anything logged before 4 am counts for the evening before.
 - Tonight's skincare sheet opens only from 7 pm to 4 am.
-- If last night has no skincare entry, the app asks about it first, at any time of day.
-  A missing entry is never treated as a skip.
+- If only last night is missing (the night before it has an entry), the app asks about it
+  first, at any time of day: serum, BHA, "Nothing" (saved as skipped) or "Not sure"
+  (suggests a rest night). A missing entry is never treated as a skip.
+- Gaps of 2+ nights don't ask; the sequence continues from the last product used.
+- Skipped nights never change the suggestion.
+- With no product logged yet, the app asks which one to start with.
 
 ## Running the checks
 

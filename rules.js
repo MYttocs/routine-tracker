@@ -71,7 +71,7 @@
   //   loggedAt: ISO string, addedLater: boolean
   // }
   // "Skipped" is a saved entry. "No entry" is the absence of one and is
-  // never treated as a skip. "Nothing / not sure" is saved as 'unsure'.
+  // never treated as a skip. "Nothing" is saved as skipped; "Not sure" as 'unsure'.
 
   function newId() {
     return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
@@ -145,21 +145,28 @@
   }
 
   // What to suggest for `night`:
-  //   { kind: 'rest' }               after "Nothing / not sure" last night
+  //   { kind: 'rest' }               after "Not sure" last night
   //   { kind: 'product', slot }      otherwise, alternating from the last used
+  //                                  (skipped nights and gaps don't change it)
+  //   { kind: 'start' }              no product used yet: ask which to start with
   function skinSuggestion(entries, night) {
     const lastNight = skinEntryFor(entries, addDays(night, -1));
     if (lastNight && lastNight.kind === 'unsure') return { kind: 'rest' };
     const last = lastActiveBefore(entries, night);
-    return { kind: 'product', slot: last ? otherSkinSlot(last.slot) : 'exfoliant' };
+    return last ? { kind: 'product', slot: otherSkinSlot(last.slot) } : { kind: 'start' };
   }
 
   // Which sheet to show when the app opens, or null for none.
-  //   'last-night'  last night has no skincare entry (any time of day)
+  //   'last-night'  only last night is missing: the night before it has an
+  //                 entry (any time of day). Longer gaps never ask; the
+  //                 sequence just continues from the last product used.
   //   'tonight'     it's 7 pm–4 am and tonight isn't logged yet
   function openingSheet(entries, now) {
     const tonight = nightOf(now);
-    if (!skinEntryFor(entries, addDays(tonight, -1))) return 'last-night';
+    const lastNight = addDays(tonight, -1);
+    if (!skinEntryFor(entries, lastNight) && skinEntryFor(entries, addDays(lastNight, -1))) {
+      return 'last-night';
+    }
     if (isEvening(now) && !skinEntryFor(entries, tonight)) return 'tonight';
     return null;
   }
