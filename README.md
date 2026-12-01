@@ -1,36 +1,67 @@
 # Routine Tracker
 
 A small web app for the iPhone home screen that answers one question: what do I use tonight?
-It tracks two rotations, alternating skincare actives and a 3:1 hair mask cycle, and decides
-from what was logged last, never from the date. Everything is saved on the phone.
+It tracks a skincare routine (nightly serum, COSRX every 7 nights), a chin cream treatment and
+a 3:1 hair mask cycle. Suggestions come from what was logged. Everything is saved on the phone.
+
+It follows the routine entered in it and doesn't replace a dermatologist.
 
 ## Files
 
 | File | What it does |
 |---|---|
-| `index.html` | Page structure: header, date strip, Track, History, bottom sheet |
+| `index.html` | Page structure, and loading updates |
 | `style.css` | Dark theme and layout |
-| `rules.js` | Rotation rules and saving (no screen code, so it can be tested) |
+| `rules.js` | Products, rules and saving (no screen code, so it can be tested) |
 | `app.js` | Screens and the sheet flows |
-| `service-worker.js` | Offline support; loads fresh files first so updates reach the phone |
-| `tests/rules.test.js` | Checks every rule from the product brief |
+| `service-worker.js` | Offline support; updates all files as one set |
+| `tests/rules.test.js` | Checks the rules, saved data and file versions |
 
-## Changing products
+## Products and rules
 
-Edit `SLOTS` at the top of `rules.js`. The rules work on slots (exfoliant, retinoid,
-moisture, protein), so changing a name never changes the rotation, and past entries keep
-the name they were logged with. The hair ratio is `MOISTURE_PER_PROTEIN`.
+Each product has a permanent `id`, a name, a category and one of four rule types:
+
+| Rule | Example |
+|---|---|
+| `nightly` | Serum |
+| `interval`: once every N nights, alone | COSRX, 7 nights |
+| `cycle`: X uses, then 1 of its partner | 3 moisture masks, then 1 repair |
+| `treatment`: N days, started manually | Chin cream, 30 days |
+
+`DEFAULT_PRODUCTS` in `rules.js` is only the starting routine. It's copied into the phone's
+saved data the first time this version runs, and the saved copy is used from then on. Changing
+`DEFAULT_PRODUCTS` later doesn't change a phone that already has data: until there's a Routine
+screen, that needs a data update in `loadData`. Never change an `id`. Past entries keep the
+name they were logged with.
 
 ## Key rules
 
 - A night ends at 4:00 am. Anything logged before 4 am counts for the evening before.
-- Tonight's skincare sheet opens only from 7 pm to 4 am.
-- If only last night is missing (the night before it has an entry), the app asks about it
-  first, at any time of day: serum, BHA, "Nothing" (saved as skipped) or "Not sure"
-  (suggests a rest night). A missing entry is never treated as a skip.
-- Gaps of 2+ nights don't ask; the sequence continues from the last product used.
-- Skipped nights never change the suggestion.
-- With no product logged yet, the app asks which one to start with.
+- Tonight's sheet opens only from 7 pm to 4 am. Needed questions can appear at any time.
+- The serum is suggested until 7 nights have passed since the last COSRX. Then the COSRX is
+  suggested, alone, until it's logged.
+- Logging the COSRX too early shows a warning. For a past night, it checks before and after.
+- A skipped night is a fact. It never changes the COSRX count or forces a rest night. A missing
+  entry is unknown and is never treated as a skip.
+- On first open, the app asks when the COSRX was last used and won't suggest it until that's
+  answered. "Not sure" waits 7 nights from that day. A later COSRX in the log takes priority.
+- If the COSRX is due and the last 1 or 2 nights have no skincare entry, the app asks about
+  them. "Yes, or not sure" waits 7 nights from the latest of those nights.
+- After 3 or more nights in a row without a skincare entry, it doesn't ask. The last of those
+  nights counts as a possible COSRX night, so the app waits 7 nights from it.
+- Answers to these questions aren't log entries and have no markers. They appear as notes in
+  History with Undo, and a real entry for that night replaces a last-night answer.
+- Chin cream is logged separately from the face, on COSRX nights too. Day 1 is the day it's
+  started, and missed nights still count as days. From day 30 the app asks "Keep going" or
+  "Treatment finished"; it never ends the treatment itself.
+- The hair mask suggestion is moisture until there have been 3 since the last repair.
+
+## Saved data
+
+Data is saved in the browser under `routineTracker.v3`. Logs from older versions are converted
+once, and the originals (`routineTracker.v2` and `routineTracker.skincare.log`) are kept as
+backups. If the saved data can't be read, the app stops and shows a message instead of starting
+empty.
 
 ## Running the checks
 
@@ -38,8 +69,16 @@ the name they were logged with. The hair ratio is `MOISTURE_PER_PROTEIN`.
 node tests/rules.test.js
 ```
 
+## Releasing an update
+
+Change the version (`routine-tracker-v4`) to the next number in `index.html`, `style.css`,
+`rules.js`, `app.js` and `service-worker.js`. **Without a new version, phones keep the old
+files.** The checks fail if the versions don't match. Then push to `main`.
+
+Phones look for updates when the app is opened. A new version is used only once all its files
+have arrived.
+
 ## Putting it on the iPhone
 
-The app has to be served over HTTPS (for example GitHub Pages or Netlify). Open the URL in
-Safari, then Share → Add to Home Screen. After changing files, open the app once while
-online and the new version loads.
+Open the app's HTTPS link in Safari, then Share → Add to Home Screen. Don't delete the icon to
+force an update, because that can erase the log.

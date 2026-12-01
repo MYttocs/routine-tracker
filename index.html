@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-version="routine-tracker-v4">
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
@@ -22,11 +22,7 @@
 
   <nav class="strip" aria-label="Choose a day">
     <div class="weeks" id="weeks"></div>
-    <p class="legend" aria-hidden="true">
-      <span><i class="mark exfoliant"></i>BHA</span>
-      <span><i class="mark retinoid"></i>Serum</span>
-      <span><i class="mark hair"></i>Hair mask</span>
-    </p>
+    <p class="legend" id="legend" aria-hidden="true"></p>
   </nav>
 
   <section id="track" class="section">
@@ -51,7 +47,10 @@
     <div class="sheet-handle" aria-hidden="true"></div>
     <p class="sheet-label" id="sheet-label"></p>
     <h2 class="sheet-title" id="sheet-title"></h2>
+    <p class="sheet-note" id="sheet-note"></p>
+    <p class="sheet-context" id="sheet-context"></p>
     <p class="sheet-sub" id="sheet-sub"></p>
+    <div class="sheet-extra" id="sheet-extra"></div>
     <p class="sheet-hint" id="sheet-hint"></p>
     <div class="sheet-actions" id="sheet-actions"></div>
   </section>
@@ -60,8 +59,44 @@
 <script src="rules.js"></script>
 <script src="app.js"></script>
 <script>
+  const root = document.documentElement;
+
+  // app.js sets data-started once it has loaded (or shown its own message).
+  if (!root.dataset.started) {
+    document.getElementById('app').textContent =
+      "The update didn't finish loading. Connect to the internet, close the app and open it again. Your log is safe.";
+  }
+
   if ('serviceWorker' in navigator) {
-    navigator.serviceWorker.register('service-worker.js');
+    navigator.serviceWorker.register('service-worker.js', { updateViaCache: 'none' })
+      .then((registration) => {
+        // The iPhone often resumes the app instead of reloading it, so look
+        // for updates then too.
+        document.addEventListener('visibilitychange', () => {
+          if (!document.hidden) registration.update().catch(() => {});
+        });
+      })
+      .catch((err) => console.error(err));
+
+    // A new version is ready: load it now, or on the next open if the app is
+    // already being used.
+    let touched = false;
+    document.addEventListener('pointerdown', () => { touched = true; });
+    navigator.serviceWorker.addEventListener('controllerchange', async () => {
+      // The previous version's files may not be deleted yet, so compare
+      // version numbers instead of checking which ones are saved.
+      const number = (name) => Number(name.split('-v')[1]) || 0;
+      const saved = (await caches.keys()).filter((name) => name.startsWith('routine-tracker-'));
+      const newer = saved.some((name) => number(name) > number(root.dataset.version));
+      if (!newer && root.dataset.started === 'ok') return;
+      if (!touched) {
+        location.reload();
+        return;
+      }
+      document.addEventListener('visibilitychange', () => {
+        if (!document.hidden) location.reload();
+      });
+    });
   }
 </script>
 </body>
