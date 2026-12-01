@@ -1,5 +1,7 @@
 // Checks every rule from the product brief. Run with: node tests/rules.test.js
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
 const R = require('../rules.js');
 
 let passed = 0;
@@ -15,18 +17,28 @@ function test(name, fn) {
   }
 }
 
-// Local time helper: at(5, 22) = Nov 5 2026, 22:00
-const at = (day, hour, min = 0) => new Date(2026, 10, day, hour, min);
-const night = (day) => `2026-11-${String(day).padStart(2, '0')}`;
+// Local time helper: at(5, 22) = Dec 5 2026, 22:00
+const at = (day, hour, min = 0) => new Date(2026, 11, day, hour, min);
+const night = (day) => R.dateStr(new Date(2026, 11, day));
 
-// Builds a log from [day, routine, kind, slot] rows.
-function log(rows) {
-  let entries = [];
-  rows.forEach(([day, routine, kind, slot], i) => {
-    entries = R.addEntry(entries, { routine, kind, slot, night: night(day), now: at(day, 22, i) });
+// Adds [day, product id or 'skipped'] rows.
+function log(rows, data = R.emptyData()) {
+  rows.forEach(([day, what], i) => {
+    const fields = what === 'skipped' ? { kind: 'skipped' } : { kind: 'used', productId: what };
+    data = R.addEntry(data, { ...fields, night: night(day), now: at(day, 22, i) });
   });
-  return entries;
+  return data;
 }
+
+// Started on Dec 1 with the COSRX long ago, then the given rows.
+const start = (rows = [], answer = { kind: 'long-ago' }, day = 1) =>
+  log(rows, R.setStart(R.emptyData(), { productId: 'cosrx', now: at(day, 12), ...answer }));
+
+const serum = (from, to) => Array.from({ length: to - from + 1 }, (_, i) => [from + i, 'serum']);
+const suggested = (data, day) => R.skinSuggestion(data, night(day)).id;
+const status = (data, day) => R.intervalStatus(data, 'cosrx', night(day));
+const answer = (data, days, kind, day) =>
+  R.addAnswer(data, { productId: 'cosrx', nights: days.map(night), kind, now: at(day, 21) });
 
 console.log('Nights');
 test('3 am counts as the night before', () => assert.equal(R.nightOf(at(6, 3, 59)), night(5)));
@@ -39,166 +51,413 @@ test('evening window is 7 pm to 4 am', () => {
   assert.equal(R.isEvening(at(6, 4)), false);
 });
 
-console.log('Skincare suggestion');
-test('last active BHA -> suggests the retinoid', () => {
-  const e = log([[4, 'skin', 'used', 'exfoliant']]);
-  assert.deepEqual(R.skinSuggestion(e, night(5)), { kind: 'product', slot: 'retinoid' });
+console.log('COSRX once every 7 nights');
+test('serum on nights 1 to 6, COSRX on night 7', () => {
+  const d = start([[1, 'cosrx'], ...serum(2, 7)]);
+  for (let day = 2; day <= 7; day++) assert.equal(suggested(d, day), 'serum');
+  assert.equal(suggested(d, 8), 'cosrx');
 });
-test('last active retinoid -> suggests the BHA', () => {
-  const e = log([[4, 'skin', 'used', 'retinoid']]);
-  assert.deepEqual(R.skinSuggestion(e, night(5)), { kind: 'product', slot: 'exfoliant' });
+test('COSRX stays due after a skip or a serum night, until it is logged', () => {
+  let d = start([[1, 'cosrx'], ...serum(2, 7), [8, 'skipped']]);
+  assert.equal(suggested(d, 9), 'cosrx');
+  d = log([[9, 'serum']], d);
+  assert.equal(suggested(d, 10), 'cosrx');
+  d = log([[10, 'cosrx']], d);
+  assert.equal(suggested(d, 11), 'serum');
+  d = log(serum(11, 16), d);
+  assert.equal(suggested(d, 16), 'serum');
+  assert.equal(suggested(d, 17), 'cosrx');
 });
-test('skipped last night -> same suggestion as last night, last active 2 nights ago', () => {
-  const e = log([[3, 'skin', 'used', 'exfoliant'], [4, 'skin', 'skipped']]);
-  assert.deepEqual(R.skinSuggestion(e, night(4)), R.skinSuggestion(e, night(5)));
-  assert.equal(R.skinSuggestion(e, night(5)).slot, 'retinoid');
-  const last = R.lastActiveBefore(e, night(5));
-  assert.equal(R.nightsBetween(last.night, night(5)), 2);
+test('a skipped night never changes the suggestion or forces a rest night', () => {
+  const d = start([[1, 'cosrx'], [2, 'skipped'], [3, 'skipped'], [4, 'skipped'], [5, 'skipped']]);
+  assert.equal(suggested(d, 6), 'serum');
+  assert.equal(status(d, 6).possible, null);
 });
-test('answered "Not sure" -> suggests a rest night', () => {
-  const e = log([[3, 'skin', 'used', 'exfoliant'], [4, 'skin', 'unsure']]);
-  assert.deepEqual(R.skinSuggestion(e, night(5)), { kind: 'rest' });
+test('logging it early anyway restarts the count', () => {
+  const d = start([[1, 'cosrx'], [2, 'serum'], [3, 'serum'], [4, 'cosrx'], ...serum(5, 10)]);
+  assert.equal(suggested(d, 8), 'serum');
+  assert.equal(suggested(d, 10), 'serum');
+  assert.equal(suggested(d, 11), 'cosrx');
 });
-test('answered "Nothing" (saved as skipped) -> same product as before, no rest night', () => {
-  const e = log([[3, 'skin', 'used', 'exfoliant'], [4, 'skin', 'skipped']]);
-  assert.deepEqual(R.skinSuggestion(e, night(5)), { kind: 'product', slot: 'retinoid' });
+test('undo brings the earlier count back', () => {
+  let d = start([[1, 'cosrx'], ...serum(2, 7), [8, 'cosrx']]);
+  d = R.removeEntry(d, R.skinEntryFor(d, night(8)).id);
+  assert.equal(suggested(d, 8), 'cosrx');
 });
-test('several skipped nights in a row keep the same suggestion', () => {
-  const e = log([[1, 'skin', 'used', 'retinoid'], [2, 'skin', 'skipped'], [3, 'skin', 'skipped'], [4, 'skin', 'skipped']]);
-  assert.deepEqual(R.skinSuggestion(e, night(5)), { kind: 'product', slot: 'exfoliant' });
+test('a forgotten COSRX added later updates the count', () => {
+  let d = start([...serum(1, 3), ...serum(5, 7)]);
+  assert.equal(suggested(d, 8), 'cosrx');
+  d = R.addEntry(d, { kind: 'used', productId: 'cosrx', night: night(4), now: at(8, 12), addedLater: true });
+  assert.equal(suggested(d, 8), 'serum');
+  assert.equal(status(d, 8).lastUsed, night(4));
 });
-test('after unsure + rest night, alternation resumes from the last known active', () => {
-  const e = log([[3, 'skin', 'used', 'exfoliant'], [4, 'skin', 'unsure'], [5, 'skin', 'skipped']]);
-  assert.deepEqual(R.skinSuggestion(e, night(6)), { kind: 'product', slot: 'retinoid' });
-});
-test('no product used yet -> asks which one to start with', () => {
-  assert.deepEqual(R.skinSuggestion([], night(5)), { kind: 'start' });
-  const onlySkips = log([[4, 'skin', 'skipped']]);
-  assert.deepEqual(R.skinSuggestion(onlySkips, night(5)), { kind: 'start' });
-});
-
-console.log('Opening the app');
-test('only last night missing -> asks about last night first', () => {
-  const e = log([[3, 'skin', 'used', 'exfoliant']]);
-  assert.equal(R.openingSheet(e, at(5, 21)), 'last-night');
-});
-test('a missing entry is never treated as a skip', () => {
-  const e = log([[3, 'skin', 'used', 'exfoliant']]);
-  assert.equal(R.skinEntryFor(e, night(4)), null);
-  assert.equal(R.openingSheet(e, at(5, 21)), 'last-night');
-});
-test('during the day, still asks about a missing last night', () => {
-  const e = log([[3, 'skin', 'used', 'exfoliant']]);
-  assert.equal(R.openingSheet(e, at(5, 10)), 'last-night');
-});
-test('gap of 2+ nights -> no question, continues the sequence', () => {
-  const e = log([[2, 'skin', 'used', 'exfoliant']]);
-  assert.equal(R.openingSheet(e, at(5, 21)), 'tonight');
-  assert.deepEqual(R.skinSuggestion(e, night(5)), { kind: 'product', slot: 'retinoid' });
-  assert.equal(R.nightsBetween(R.lastActiveBefore(e, night(5)).night, night(5)), 3);
-});
-test('gap of 2+ nights during the day -> no sheet at all', () => {
-  const e = log([[2, 'skin', 'used', 'exfoliant']]);
-  assert.equal(R.openingSheet(e, at(5, 10)), null);
-});
-test('first use with no history -> no last-night question, tonight sheet in the evening', () => {
-  assert.equal(R.openingSheet([], at(5, 21)), 'tonight');
-  assert.equal(R.openingSheet([], at(5, 10)), null);
-});
-test('during the day with last night logged -> no sheet', () => {
-  const e = log([[4, 'skin', 'used', 'exfoliant']]);
-  assert.equal(R.openingSheet(e, at(5, 10)), null);
-});
-test('evening with last night logged -> tonight sheet', () => {
-  const e = log([[4, 'skin', 'used', 'exfoliant']]);
-  assert.equal(R.openingSheet(e, at(5, 19)), 'tonight');
-});
-test('3 am, home late -> still tonight sheet for the evening before', () => {
-  const e = log([[4, 'skin', 'used', 'exfoliant']]);
-  assert.equal(R.openingSheet(e, at(6, 3)), 'tonight');
-});
-test('tonight already logged -> no sheet', () => {
-  const e = log([[4, 'skin', 'used', 'exfoliant'], [5, 'skin', 'used', 'retinoid']]);
-  assert.equal(R.openingSheet(e, at(5, 23)), null);
+test('the number of nights comes from the saved data', () => {
+  const d = start([[1, 'cosrx'], ...serum(2, 4)]);
+  const products = d.products.map((p) => (p.id === 'cosrx' ? { ...p, name: 'New', rule: { type: 'interval', nights: 3 } } : p));
+  assert.equal(suggested({ ...d, products }, 3), 'serum');
+  assert.equal(suggested({ ...d, products }, 4), 'cosrx');
 });
 
-console.log('Same active twice');
-test('logging the same active as last time -> warning', () => {
-  const e = log([[4, 'skin', 'used', 'exfoliant']]);
-  assert.equal(R.repeatedActive(e, night(5), 'exfoliant').night, night(4));
-  assert.equal(R.repeatedActive(e, night(5), 'retinoid'), null);
+console.log('First open: when did you last use the COSRX?');
+test('asks first at any time of day, and suggests the serum until answered', () => {
+  const d = log([[-20, 'cosrx']]);
+  assert.deepEqual(R.openingSheet(d, at(1, 10)), { kind: 'start', productId: 'cosrx' });
+  assert.deepEqual(R.openingSheet(d, at(1, 22)), { kind: 'start', productId: 'cosrx' });
+  assert.equal(suggested(d, 1), 'serum');
 });
-test('same active after a skipped night still warns', () => {
-  const e = log([[3, 'skin', 'used', 'exfoliant'], [4, 'skin', 'skipped']]);
-  assert.equal(R.repeatedActive(e, night(5), 'exfoliant').night, night(3));
+test('a date starts the 7-night count', () => {
+  const d = start(serum(1, 4), { kind: 'date', lastUsed: night(-2) });
+  assert.equal(suggested(d, 4), 'serum');
+  assert.equal(suggested(d, 5), 'cosrx');
 });
-test('adding a forgotten night checks the night after too', () => {
-  const e = log([[3, 'skin', 'used', 'retinoid'], [5, 'skin', 'used', 'exfoliant']]);
-  assert.equal(R.repeatedActive(e, night(4), 'exfoliant').night, night(5));
-  assert.equal(R.repeatedActive(e, night(4), 'retinoid').night, night(3));
+test('a later COSRX in the log counts instead of the date or "long ago"', () => {
+  const before = log([[-2, 'cosrx'], [-1, 'serum'], [0, 'serum']]);
+  for (const a of [{ kind: 'date', lastUsed: night(-10) }, { kind: 'long-ago' }]) {
+    const d = R.setStart(before, { productId: 'cosrx', now: at(1, 12), ...a });
+    assert.equal(status(d, 1).lastUsed, night(-2));
+    assert.equal(suggested(d, 1), 'serum');
+  }
 });
-test('only one skincare entry per night', () => {
-  const e = log([[5, 'skin', 'used', 'exfoliant']]);
-  assert.throws(() => R.addEntry(e, { routine: 'skin', kind: 'skipped', night: night(5) }));
+test('"More than a week ago / never" makes it due now', () => assert.equal(suggested(start(), 1), 'cosrx'));
+test('"Not sure" waits 7 nights from the day it was answered', () => {
+  const d = start(serum(1, 7), { kind: 'unsure' });
+  assert.equal(suggested(d, 1), 'serum');
+  assert.equal(suggested(d, 7), 'serum');
+  assert.equal(status(d, 7).possible.reason, 'unsure');
+  assert.equal(suggested(d, 8), 'cosrx');
 });
-test('undo removes the entry', () => {
-  const e = log([[5, 'skin', 'used', 'exfoliant']]);
-  assert.deepEqual(R.removeEntry(e, e[0].id), []);
+test('only accepts a real date up to last night', () => {
+  for (const lastUsed of [night(1), night(5), '', '2026-02-31', null]) {
+    assert.throws(() => start([], { kind: 'date', lastUsed }));
+  }
+  assert.equal(start([], { kind: 'date', lastUsed: night(0) }).starts.cosrx.lastUsed, night(0));
+});
+test('accepts tonight only when tonight\'s COSRX is already logged', () => {
+  const d = log([[1, 'cosrx']]);
+  assert.equal(R.latestStartDate(d, 'cosrx', at(1, 22)), night(1));
+  assert.equal(R.latestStartDate(R.emptyData(), 'cosrx', at(1, 22)), night(0));
+});
+test('unlogged nights before the answer (the trip) are covered by it', () => {
+  const d = R.setStart(log([[-15, 'cosrx']]), { productId: 'cosrx', kind: 'date', lastUsed: night(-15), now: at(1, 12) });
+  assert.equal(suggested(d, 1), 'cosrx');
+  assert.deepEqual(R.openingSheet(d, at(1, 21)), { kind: 'tonight' });
+});
+test('undoing the answer asks again', () => {
+  assert.equal(R.openingSheet(R.removeStart(start(), 'cosrx'), at(1, 12)).kind, 'start');
+});
+test('the starting answer adds no entry', () => assert.equal(start().entries.length, 0));
+
+console.log('Did you use the COSRX last night?');
+const dueWithHole = () => start([[1, 'cosrx'], ...serum(2, 7), [8, 'skipped']]); // Dec 9 missing
+test('asks when the COSRX is due and last night has no entry, day or evening', () => {
+  const expected = { kind: 'ask', productId: 'cosrx', nights: [night(9)] };
+  assert.deepEqual(R.openingSheet(dueWithHole(), at(10, 10)), expected);
+  assert.deepEqual(R.openingSheet(dueWithHole(), at(10, 21)), expected);
+});
+test('until it is answered, the suggestion is the serum', () => assert.equal(suggested(dueWithHole(), 10), 'serum'));
+test('asks nothing when the COSRX is not due', () => {
+  const d = start([[1, 'cosrx'], [2, 'serum']]); // Dec 3 missing
+  assert.deepEqual(R.openingSheet(d, at(4, 21)), { kind: 'tonight' });
+  assert.equal(R.openingSheet(d, at(4, 10)), null);
+  assert.equal(suggested(d, 4), 'serum');
+});
+test('asks nothing once tonight is logged', () => {
+  assert.equal(R.openingSheet(log([[10, 'serum']], dueWithHole()), at(10, 22)), null);
+});
+test('asks nothing when last night was skipped', () => {
+  const d = log([[9, 'skipped']], dueWithHole());
+  assert.deepEqual(R.openingSheet(d, at(10, 21)), { kind: 'tonight' });
+  assert.equal(suggested(d, 10), 'cosrx');
+});
+test('"No" suggests the COSRX tonight, without saving a skip', () => {
+  const d = answer(dueWithHole(), [9], 'no', 10);
+  assert.equal(suggested(d, 10), 'cosrx');
+  assert.deepEqual(R.openingSheet(d, at(10, 21)), { kind: 'tonight' });
+  assert.equal(R.skinEntryFor(d, night(9)), null);
+});
+test('"Yes, or not sure" waits 7 nights from last night, not until tomorrow', () => {
+  const d = log(serum(10, 15), answer(dueWithHole(), [9], 'maybe', 10));
+  assert.equal(suggested(d, 10), 'serum');
+  assert.equal(suggested(d, 11), 'serum');
+  assert.equal(suggested(d, 15), 'serum');
+  assert.equal(suggested(d, 16), 'cosrx');
+  assert.equal(R.skinEntryFor(d, night(9)), null);
+});
+test('a real entry for that night replaces the answer', () => {
+  let d = answer(dueWithHole(), [9], 'maybe', 10);
+  assert.equal(R.answersForNight(d, night(9)).length, 1);
+  d = log([[9, 'serum']], d);
+  assert.equal(R.answersForNight(d, night(9)).length, 0);
+  assert.equal(suggested(d, 10), 'cosrx');
+});
+test('undoing the answer asks again', () => {
+  const d = answer(dueWithHole(), [9], 'maybe', 10);
+  assert.equal(R.openingSheet(R.removeAnswer(d, d.answers[0].id), at(10, 21)).kind, 'ask');
+});
+test('two missing nights are asked about together', () => {
+  const d = dueWithHole(); // Dec 9 and 10 missing
+  assert.deepEqual(R.openingSheet(d, at(11, 21)).nights, [night(9), night(10)]);
+  assert.equal(suggested(answer(d, [9, 10], 'no', 11), 11), 'cosrx');
+  const maybe = log(serum(11, 16), answer(d, [9, 10], 'maybe', 11));
+  assert.equal(suggested(maybe, 16), 'serum');
+  assert.equal(suggested(maybe, 17), 'cosrx');
+});
+
+console.log('Gaps of 3 or more nights');
+test('3 missing nights -> serum, no question', () => {
+  const d = dueWithHole(); // Dec 9, 10 and 11 missing
+  assert.equal(suggested(d, 12), 'serum');
+  assert.deepEqual(R.openingSheet(d, at(12, 21)), { kind: 'tonight' });
+  assert.equal(R.openingSheet(d, at(12, 10)), null);
+  assert.deepEqual(status(d, 12).possible, { night: night(11), reason: 'gap' });
+});
+test('the COSRX comes back 7 nights after the last unlogged night', () => {
+  const d = log(serum(12, 17), dueWithHole());
+  assert.equal(suggested(d, 13), 'serum');
+  assert.equal(suggested(d, 17), 'serum');
+  assert.equal(suggested(d, 18), 'cosrx');
+});
+test('a week of travel works the same way', () => {
+  const d = start([[1, 'cosrx'], [2, 'serum']]); // Dec 3 to 9 missing
+  assert.equal(suggested(d, 10), 'serum');
+  assert.deepEqual(R.openingSheet(d, at(10, 21)), { kind: 'tonight' });
+});
+test('a gap while the COSRX was not due still counts', () => {
+  const d = start([[1, 'cosrx'], [2, 'serum'], ...serum(6, 11)]); // Dec 3 to 5 missing
+  assert.equal(suggested(d, 8), 'serum');
+  assert.equal(suggested(d, 12), 'cosrx');
+});
+test('three missing nights that are not in a row are not a gap', () => {
+  const d = start([[1, 'cosrx'], [3, 'serum'], [5, 'serum'], [7, 'serum']]);
+  assert.equal(suggested(d, 8), 'cosrx');
+});
+test('filling in the missing nights removes the gap', () => {
+  const d = log([[9, 'serum'], [10, 'skipped'], [11, 'serum']], dueWithHole());
+  assert.equal(suggested(d, 12), 'cosrx');
+});
+test('only skincare entries fill a gap, not hair masks or chin cream', () => {
+  const d = log([[10, 'mask-moisture'], [11, 'chin-cream']], dueWithHole());
+  assert.equal(status(d, 12).possible.reason, 'gap');
+});
+
+test('never due within 7 nights of a confirmed or possible COSRX, in 3,000 random logs', () => {
+  let seed = 7;
+  const random = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
+  for (let run = 0; run < 3000; run++) {
+    let d = start();
+    const risky = [];
+    for (let day = 1; day <= 30; day++) {
+      const opening = R.openingSheet(d, at(day, 21));
+      if (random() < 0.45) continue;
+      if (opening.kind === 'ask') {
+        const kind = random() < 0.5 ? 'no' : 'maybe';
+        d = answer(d, opening.nights.map((n) => R.parseNight(n).getDate()), kind, day);
+        if (kind === 'maybe') risky.push(day - 1);
+      }
+      const pick = suggested(d, day);
+      if (pick === 'cosrx') {
+        risky.forEach((r) => assert.ok(day - r >= 7, `run ${run}: Dec ${r} then Dec ${day}`));
+      }
+      const r = random();
+      const used = r < 0.2 ? 'skipped' : r < 0.25 ? 'cosrx' : pick;
+      if (used === 'cosrx') risky.push(day);
+      d = log([[day, used]], d);
+    }
+  }
+});
+
+console.log('Logging');
+test('too early tonight is known, for the warning', () => {
+  const s = status(start([[1, 'cosrx'], [2, 'serum'], [3, 'serum']]), 4);
+  assert.equal(s.due, false);
+  assert.equal(s.lastUsed, night(1));
+});
+test('a past COSRX is checked before and after', () => {
+  const d = start([[1, 'cosrx'], [12, 'cosrx']]);
+  assert.equal(R.nearbyUse(d, 'cosrx', night(5)), night(1));
+  assert.equal(R.nearbyUse(d, 'cosrx', night(8)), night(12));
+  assert.equal(R.nearbyUse(d, 'cosrx', night(19)), null);
+  assert.equal(R.nearbyUse(d, 'serum', night(2)), null);
+});
+test('logging the starting date itself gives no warning', () => {
+  const d = start([], { kind: 'date', lastUsed: night(-3) });
+  assert.equal(R.nearbyUse(d, 'cosrx', night(-3)), null);
+  assert.equal(R.nearbyUse(d, 'cosrx', night(-4)), night(-3));
+});
+test('serum two nights in a row is normal', () => {
+  assert.equal(suggested(start([[1, 'cosrx'], [2, 'serum']]), 3), 'serum');
+});
+test('only one face entry per night', () => {
+  assert.throws(() => log([[5, 'cosrx'], [5, 'skipped']]));
+});
+test('undo removes only that entry', () => {
+  const d = log([[5, 'cosrx'], [5, 'mask-moisture']]);
+  assert.deepEqual(R.removeEntry(d, d.entries[0].id).entries, [d.entries[1]]);
+});
+
+console.log('Chin cream');
+const chin = (d, day) => R.treatmentStatus(d, 'chin-cream', night(day));
+test('starts as a pickup reminder', () => assert.equal(chin(R.emptyData(), 1).state, 'pickup'));
+test('the day it is started is day 1, and missed nights still count', () => {
+  const d = R.startTreatment(R.emptyData(), 'chin-cream', at(1, 12));
+  assert.equal(chin(d, 1).day, 1);
+  assert.equal(chin(d, 9).day, 9);
+  assert.throws(() => R.startTreatment(d, 'chin-cream', at(2, 12)));
+});
+test('started at 2 am counts for the evening before', () => {
+  assert.equal(R.startTreatment(R.emptyData(), 'chin-cream', at(2, 2)).treatments['chin-cream'].startedOn, night(1));
+});
+test('logged on its own, in any order, on COSRX and skipped nights too', () => {
+  const d = log([[1, 'chin-cream'], [1, 'cosrx'], [2, 'skipped'], [2, 'chin-cream']]);
+  assert.equal(d.entries.length, 4);
+  assert.throws(() => log([[1, 'chin-cream']], d));
+});
+test('chin cream alone does not answer for the face', () => {
+  const d = log([[1, 'chin-cream']], start());
+  assert.deepEqual(R.openingSheet(d, at(1, 22)), { kind: 'tonight' });
+});
+test('from day 30 it asks, but never ends by itself', () => {
+  const d = R.startTreatment(R.emptyData(), 'chin-cream', at(1, 12));
+  assert.equal(chin(d, 29).checkIn, false);
+  assert.equal(chin(d, 30).checkIn, true);
+  assert.deepEqual([chin(d, 40).state, chin(d, 40).checkIn, chin(d, 40).day], ['active', true, 40]);
+});
+test('"Keep going" keeps counting past 30', () => {
+  let d = R.startTreatment(R.emptyData(), 'chin-cream', at(1, 12));
+  d = R.keepTreatmentGoing(d, 'chin-cream');
+  assert.deepEqual([chin(d, 31).state, chin(d, 31).checkIn, chin(d, 31).day], ['active', false, 31]);
+});
+test('"Treatment finished" ends it and keeps the history', () => {
+  let d = R.startTreatment(R.emptyData(), 'chin-cream', at(1, 12));
+  d = R.finishTreatment(log([[1, 'chin-cream']], d), 'chin-cream', at(30, 12));
+  assert.equal(chin(d, 31).state, 'finished');
+  assert.equal(d.entries.length, 1);
+  assert.deepEqual([0, 1, 30, 31].map((n) => R.treatmentCovers(d, 'chin-cream', night(n))), [false, true, true, false]);
+});
+test('a wrong tap on "I\'ve started it" can be undone on day 1 only', () => {
+  const d = R.startTreatment(R.emptyData(), 'chin-cream', at(1, 12));
+  assert.equal(R.canUndoStart(d, 'chin-cream', night(1)), true);
+  assert.equal(R.canUndoStart(d, 'chin-cream', night(2)), false);
+  assert.equal(R.canUndoStart(log([[1, 'chin-cream']], d), 'chin-cream', night(1)), false);
+  assert.equal(chin(R.undoStartTreatment(d, 'chin-cream'), 1).state, 'pickup');
 });
 
 console.log('Hair masks');
 test('fewer than 3 moisture masks since the last repair -> moisture', () => {
-  const e = log([[1, 'hair', 'used', 'moisture'], [3, 'hair', 'used', 'moisture']]);
-  const s = R.hairStatus(e, night(5));
-  assert.equal(s.next, 'moisture');
-  assert.equal(s.done, 2);
-  assert.equal(s.lastNight, night(3));
+  const s = R.hairStatus(log([[1, 'mask-moisture'], [3, 'mask-moisture']]), night(5));
+  assert.deepEqual([s.next, s.done, s.lastNight], ['mask-moisture', 2, night(3)]);
 });
 test('3 moisture masks since the last repair -> repair', () => {
-  const e = log([[1, 'hair', 'used', 'moisture'], [2, 'hair', 'used', 'moisture'], [3, 'hair', 'used', 'moisture']]);
-  assert.equal(R.hairStatus(e, night(5)).next, 'protein');
+  const d = log([[1, 'mask-moisture'], [2, 'mask-moisture'], [3, 'mask-moisture']]);
+  assert.equal(R.hairStatus(d, night(5)).next, 'mask-repair');
 });
 test('logging the repair resets to 0 of 3', () => {
-  const e = log([
-    [1, 'hair', 'used', 'moisture'], [2, 'hair', 'used', 'moisture'],
-    [3, 'hair', 'used', 'moisture'], [4, 'hair', 'used', 'protein'],
-  ]);
-  const s = R.hairStatus(e, night(5));
-  assert.equal(s.next, 'moisture');
-  assert.equal(s.done, 0);
+  const s = R.hairStatus(log([
+    [1, 'mask-moisture'], [2, 'mask-moisture'], [3, 'mask-moisture'], [4, 'mask-repair'],
+  ]), night(5));
+  assert.deepEqual([s.next, s.done, s.of], ['mask-moisture', 0, 3]);
 });
 test('a forgotten mask added to a past day updates the count', () => {
-  let e = log([[1, 'hair', 'used', 'moisture'], [4, 'hair', 'used', 'moisture']]);
-  e = R.addEntry(e, { routine: 'hair', kind: 'used', slot: 'moisture', night: night(2), now: at(5, 10), addedLater: true });
-  assert.equal(R.hairStatus(e, night(5)).next, 'protein');
+  let d = log([[1, 'mask-moisture'], [4, 'mask-moisture']]);
+  d = R.addEntry(d, { kind: 'used', productId: 'mask-moisture', night: night(2), now: at(5, 10), addedLater: true });
+  assert.equal(R.hairStatus(d, night(5)).next, 'mask-repair');
 });
 test('hair card is done for the day once logged', () => {
-  const e = log([[5, 'hair', 'used', 'moisture']]);
-  assert.equal(R.hairStatus(e, night(5)).doneOn, true);
-  assert.equal(R.hairStatus(e, night(6)).doneOn, false);
+  const d = log([[5, 'mask-moisture']]);
+  assert.equal(R.hairStatus(d, night(5)).doneOn, true);
+  assert.equal(R.hairStatus(d, night(6)).doneOn, false);
 });
 
 console.log('Storage');
-test('old log is converted, last entry per day wins', () => {
+const fakeStorage = (store = {}) => ({
+  store,
+  getItem: (k) => (k in store ? store[k] : null),
+  setItem: (k, v) => { store[k] = v; },
+});
+const v2Entry = (id, day, routine, kind, slot, product, addedLater = false) =>
+  ({ id, night: night(day), routine, kind, slot, product, loggedAt: at(day, 22).toISOString(), addedLater });
+const v2Log = JSON.stringify({ version: 2, entries: [
+  v2Entry('a', -5, 'skin', 'used', 'exfoliant', 'Old BHA name'),
+  v2Entry('b', -4, 'skin', 'used', 'retinoid', 'Dr. Reju-All Advanced Retino-Mela serum'),
+  v2Entry('c', -3, 'skin', 'skipped', null, null, true),
+  v2Entry('d', -2, 'skin', 'unsure', null, null, true),
+  v2Entry('e', -2, 'hair', 'used', 'moisture', 'Garnier Fructis Hair Food Avocado Mask'),
+  v2Entry('f', -1, 'hair', 'used', 'protein', 'Yellow Reparative Mask'),
+] });
+test('every version 2 entry is kept, and the old copy is untouched', () => {
+  const s = fakeStorage({ [R.V2_STORAGE_KEY]: v2Log });
+  const d = R.loadData(s);
+  const old = JSON.parse(v2Log).entries;
+  assert.equal(d.entries.length, old.length);
+  old.forEach(({ slot, ...rest }, i) => {
+    const { productId, ...entry } = d.entries[i];
+    assert.deepEqual(entry, rest);
+  });
+  assert.deepEqual(d.entries.map((e) => e.productId),
+    ['cosrx', 'serum', null, null, 'mask-moisture', 'mask-repair']);
+  assert.equal(s.store[R.V2_STORAGE_KEY], v2Log);
+  assert.deepEqual(R.loadData(s), d);
+});
+test('an old "Not sure" stays in History without forcing a rest night', () => {
+  const d = R.setStart(R.loadData(fakeStorage({ [R.V2_STORAGE_KEY]: v2Log })),
+    { productId: 'cosrx', kind: 'long-ago', now: at(-1, 12) });
+  assert.equal(R.skinSuggestion(d, night(-1)).id, 'serum');
+  assert.equal(R.skinEntryFor(d, night(-2)).kind, 'unsure');
+});
+test('the first version\'s log is converted, last entry per day wins', () => {
   const t = at(4, 22).getTime();
-  const entries = R.migrateOldLog([
+  const v1 = JSON.stringify([
     { id: t, date: night(3), type: 'used-bha' },
     { id: t + 1, date: night(4), type: 'skipped' },
     { id: t + 2, date: night(4), type: 'used-retinoid' },
   ]);
-  assert.equal(entries.length, 2);
-  assert.equal(entries[0].slot, 'exfoliant');
-  assert.equal(entries[1].slot, 'retinoid');
+  const s = fakeStorage({ [R.V1_STORAGE_KEY]: v1 });
+  assert.deepEqual(R.loadData(s).entries.map((e) => e.productId), ['cosrx', 'serum']);
+  assert.equal(s.store[R.V1_STORAGE_KEY], v1);
 });
-test('save and load round trip, with migration from the old key', () => {
-  const store = {};
-  const storage = { getItem: (k) => store[k] ?? null, setItem: (k, v) => { store[k] = v; } };
-  store[R.OLD_STORAGE_KEY] = JSON.stringify([{ id: at(4, 22).getTime(), date: night(4), type: 'used-bha' }]);
-  const loaded = R.load(storage);
-  assert.equal(loaded.length, 1);
-  assert.ok(store[R.STORAGE_KEY], 'new key written');
-  assert.ok(store[R.OLD_STORAGE_KEY], 'old key kept as backup');
-  assert.deepEqual(R.load(storage), loaded);
+test('everything survives saving and loading', () => {
+  const s = fakeStorage();
+  let d = answer(start([[1, 'cosrx']]), [2], 'maybe', 3);
+  d = R.startTreatment(d, 'chin-cream', at(1, 12));
+  R.saveData(d, s);
+  assert.deepEqual(R.loadData(s), d);
+});
+test('an unreadable log stops instead of starting empty, and nothing is written', () => {
+  const broken = [
+    { [R.STORAGE_KEY]: '{oops', [R.V2_STORAGE_KEY]: v2Log },
+    { [R.STORAGE_KEY]: '{"version":4}' },
+    { [R.STORAGE_KEY]: '' },
+    { [R.V2_STORAGE_KEY]: '{oops' },
+    { [R.V2_STORAGE_KEY]: '{"version":2}' },
+    { [R.V2_STORAGE_KEY]: v2Log.replace('exfoliant', 'mystery') },
+  ];
+  for (const store of broken) {
+    const before = { ...store };
+    assert.throws(() => R.loadData(fakeStorage(store)));
+    assert.deepEqual(store, before);
+  }
+});
+test('a failed copy stops, and the old log is untouched', () => {
+  const full = fakeStorage({ [R.V2_STORAGE_KEY]: v2Log });
+  full.setItem = () => { throw new Error('full'); };
+  assert.throws(() => R.loadData(full));
+  const ignored = fakeStorage({ [R.V2_STORAGE_KEY]: v2Log });
+  ignored.setItem = () => {};
+  assert.throws(() => R.loadData(ignored));
+  assert.equal(full.store[R.V2_STORAGE_KEY], v2Log);
+});
+test('a new phone starts empty with the five products', () => {
+  const d = R.loadData(fakeStorage());
+  assert.equal(d.entries.length, 0);
+  assert.deepEqual(d.products.map((p) => p.rule.type), ['nightly', 'interval', 'treatment', 'cycle', 'cycle']);
+});
+
+console.log('Updates');
+test('every app file has the same version', () => {
+  for (const file of ['index.html', 'style.css', 'rules.js', 'app.js', 'service-worker.js']) {
+    const found = fs.readFileSync(path.join(__dirname, '..', file), 'utf8').match(/routine-tracker-v\d+/g);
+    assert.deepEqual([...new Set(found)], [R.VERSION], file);
+  }
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);
