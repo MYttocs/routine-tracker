@@ -6,7 +6,7 @@
 (function (root) {
   // Must match the version in index.html, app.js, style.css and
   // service-worker.js, so old and new files never run together.
-  const VERSION = 'routine-tracker-v4';
+  const VERSION = 'routine-tracker-v5';
 
   // A "night" runs from 4:00 am to 3:59 am the next day, so logging at
   // 3 am after a late night still counts for the evening before.
@@ -64,8 +64,9 @@
   // Everything saved on the phone:
   //   products    see above
   //   entries     what was used or skipped
-  //   starts      { [productId]: { kind: 'date' | 'long-ago' | 'unsure', lastUsed, answeredOn } }
-  //               the answer to "When did you last use it?"
+  //   starts      { [productId]: { kind: 'date' | 'unsure', lastUsed, answeredOn } }
+  //               the answer to "When did you last use it?", asked only when
+  //               it isn't in the log ('long-ago' only in older answers)
   //   answers     [{ id, productId, nights, kind: 'no' | 'maybe', answeredAt }]
   //               answers to "Did you use it last night?" (not log entries)
   //   treatments  { [productId]: { startedOn, keepGoing, finishedOn } }
@@ -212,20 +213,35 @@
   // ---------- Answers about "once every N nights" products ----------
 
   // Latest date that can be picked for "When did you last use it?": last
-  // night, or tonight if tonight's use is already logged.
-  function latestStartDate(data, productId, now) {
-    const tonight = nightOf(now);
-    const entry = skinEntryFor(data, tonight);
-    return entry && entry.productId === productId ? tonight : addDays(tonight, -1);
+  // night. Tonight's use is logged on tonight's sheet.
+  function latestStartDate(now) {
+    return addDays(nightOf(now), -1);
   }
 
   function setStart(data, { productId, kind, lastUsed = null, now = new Date() }) {
-    if (!['date', 'long-ago', 'unsure'].includes(kind)) throw new Error(`Unknown answer: ${kind}`);
-    if (kind === 'date' && (!isNight(lastUsed) || lastUsed > latestStartDate(data, productId, now))) {
+    if (!['date', 'unsure'].includes(kind)) throw new Error(`Unknown answer: ${kind}`);
+    if (kind === 'date' && (!isNight(lastUsed) || lastUsed > latestStartDate(now))) {
       throw new Error(`Not a valid date: ${lastUsed}`);
     }
     const start = { kind, lastUsed: kind === 'date' ? lastUsed : null, answeredOn: nightOf(now) };
     return { ...data, starts: { ...data.starts, [productId]: start } };
+  }
+
+  // The starting answer, if it counts. An older version also asked when the
+  // product was already in the log. Then the log counts, not "not sure" or
+  // "long ago". A date is kept because it's a definite use. An entry added
+  // after "I don't remember" doesn't cancel that answer's wait.
+  function startFor(data, productId) {
+    const start = data.starts[productId];
+    if (!start || start.kind === 'date') return start || null;
+    const alreadyLogged = data.entries.some((e) => e.kind === 'used' && e.productId === productId
+      && nightOf(new Date(e.loggedAt)) < start.answeredOn);
+    return alreadyLogged ? null : start;
+  }
+
+  // Ask only when there's no answer and the product isn't in the log at all.
+  function needsStart(data, productId) {
+    return !startFor(data, productId) && !confirmedUses(data, productId).length;
   }
 
   function removeStart(data, productId) {
@@ -263,15 +279,23 @@
   }
 
   // Runs of nights in a row before `night` that the app knows nothing about.
-  // The starting answer covers everything before the day it was given.
+  // Nights up to the last definite use don't matter, and the starting answer
+  // covers everything before the day it was given.
   function unknownRuns(data, productId, night) {
     const known = new Set(data.entries.filter((e) => e.routine === 'skin').map((e) => e.night));
     for (const a of data.answers) {
       if (a.productId === productId) a.nights.forEach((n) => known.add(n));
     }
+    const uses = confirmedUses(data, productId).filter((n) => n < night);
+    const start = startFor(data, productId);
+    const from = [];
+    if (uses.length) from.push(addDays(uses[uses.length - 1], 1));
+    if (start) from.push(start.answeredOn);
+    if (!from.length) return [];
+
     const runs = [];
     let run = [];
-    for (let n = data.starts[productId].answeredOn; n < night; n = addDays(n, 1)) {
+    for (let n = from.sort().pop(); n < night; n = addDays(n, 1)) {
       if (!known.has(n)) {
         run.push(n);
       } else if (run.length) {
@@ -287,8 +311,8 @@
   // { night, reason: 'unsure' | 'maybe' | 'gap' }, or null.
   function lastPossibleUse(data, productId, night) {
     const found = [];
-    const start = data.starts[productId];
-    if (start.kind === 'unsure') found.push({ night: start.answeredOn, reason: 'unsure' });
+    const start = startFor(data, productId);
+    if (start && start.kind === 'unsure') found.push({ night: start.answeredOn, reason: 'unsure' });
     for (const a of data.answers) {
       if (a.productId !== productId || a.kind !== 'maybe') continue;
       const open = a.nights.filter((n) => n < night && !skinEntryFor(data, n)).sort();
@@ -305,7 +329,7 @@
   //   lastUsed    last night it was definitely used, or null
   //   possible    a later possible use that it's waiting on, or null
   //   ask         unlogged nights to ask about before suggesting it, or null
-  //   needsStart  "When did you last use it?" hasn't been answered
+  //   needsStart  not in the log, and "When did you last use it?" isn't answered
   function intervalStatus(data, productId, night) {
     const { nights } = productById(data, productId).rule;
     const tooSoon = (n) => nightsBetween(n, night) < nights;
@@ -313,7 +337,7 @@
     const lastUsed = uses.length ? uses[uses.length - 1] : null;
     const status = { due: false, lastUsed, possible: null, ask: null, needsStart: false };
 
-    if (!data.starts[productId]) return { ...status, needsStart: true };
+    if (!lastUsed && !startFor(data, productId)) return { ...status, needsStart: true };
 
     const possible = lastPossibleUse(data, productId, night);
     if (possible && tooSoon(possible.night) && (!lastUsed || possible.night > lastUsed)) {
@@ -339,14 +363,15 @@
   }
 
   // Which sheet to show when the app opens, or null for none:
-  //   { kind: 'start', productId }       "When did you last use it?"
+  //   { kind: 'start', productId }       "When did you last use it?", only
+  //                                      when it isn't in the log
   //   { kind: 'ask', productId, nights } "Did you use it last night?", asked
   //                                      only when it could change tonight
   //   { kind: 'tonight' }                7 pm–4 am, tonight not logged yet
   function openingSheet(data, now) {
     const tonight = nightOf(now);
     const intervals = productsIn(data, 'skin').filter((p) => p.rule.type === 'interval');
-    const unanswered = intervals.find((p) => !data.starts[p.id]);
+    const unanswered = intervals.find((p) => needsStart(data, p.id));
     if (unanswered) return { kind: 'start', productId: unanswered.id };
     if (skinEntryFor(data, tonight)) return null;
     for (const p of intervals) {
@@ -563,7 +588,7 @@
     productById, routineOf, productsIn,
     nightOf, addDays, nightsBetween, isEvening, parseNight, dateStr,
     entriesForNight, skinEntryFor, treatmentEntryFor, addEntry, removeEntry,
-    latestStartDate, setStart, removeStart, addAnswer, removeAnswer, answersForNight,
+    latestStartDate, setStart, startFor, removeStart, addAnswer, removeAnswer, answersForNight,
     confirmedUses, intervalStatus, skinSuggestion, openingSheet, nearbyUse,
     treatmentStatus, treatmentCovers, startTreatment, canUndoStart, undoStartTreatment,
     keepTreatmentGoing, finishTreatment,

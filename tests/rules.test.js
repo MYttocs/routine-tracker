@@ -30,8 +30,8 @@ function log(rows, data = R.emptyData()) {
   return data;
 }
 
-// Started on Dec 1 with the COSRX long ago, then the given rows.
-const start = (rows = [], answer = { kind: 'long-ago' }, day = 1) =>
+// Started on Dec 1 with the COSRX on Nov 10, then the given rows.
+const start = (rows = [], answer = { kind: 'date', lastUsed: '2026-11-10' }, day = 1) =>
   log(rows, R.setStart(R.emptyData(), { productId: 'cosrx', now: at(day, 12), ...answer }));
 
 const serum = (from, to) => Array.from({ length: to - from + 1 }, (_, i) => [from + i, 'serum']);
@@ -99,8 +99,52 @@ test('the number of nights comes from the saved data', () => {
 });
 
 console.log('First open: when did you last use the COSRX?');
-test('asks first at any time of day, and suggests the serum until answered', () => {
-  const d = log([[-20, 'cosrx']]);
+test('COSRX in the log: no question. Nov 29 -> serum until Dec 5, due Dec 6', () => {
+  let d = log([[-1, 'cosrx']]); // Nov 29
+  assert.equal(night(-1), '2026-11-29');
+  assert.deepEqual(R.openingSheet(d, at(0, 21)), { kind: 'tonight' }); // Nov 30
+  assert.equal(R.openingSheet(d, at(1, 10)), null);
+  assert.deepEqual(R.openingSheet(d, at(1, 21)), { kind: 'tonight' });
+  d = log(serum(0, 5), d);
+  for (let day = 0; day <= 5; day++) assert.equal(suggested(d, day), 'serum');
+  assert.equal(suggested(d, 6), 'cosrx');
+});
+test('COSRX in the log: missing nights and gaps since then still count', () => {
+  const d = log([[-1, 'cosrx'], ...serum(0, 4)]); // Dec 5 missing
+  assert.equal(R.openingSheet(d, at(6, 21)).kind, 'ask');
+  assert.equal(suggested(d, 6), 'serum');
+  const gap = log([[-20, 'cosrx']]);
+  assert.equal(status(gap, 1).possible.reason, 'gap');
+  assert.equal(suggested(gap, 1), 'serum');
+});
+test('the question is skipped even if the only COSRX is tonight\'s', () => {
+  const d = log([[1, 'cosrx']]);
+  assert.equal(R.openingSheet(d, at(1, 22)), null);
+  assert.equal(R.openingSheet(R.removeEntry(d, d.entries[0].id), at(1, 22)).kind, 'start');
+});
+test('an earlier "Not sure" or "long ago" is ignored if the COSRX was already logged', () => {
+  for (const kind of ['unsure', 'long-ago']) {
+    const d = { ...log([[-1, 'cosrx'], ...serum(0, 5)]),
+      starts: { cosrx: { kind, lastUsed: null, answeredOn: night(0) } } };
+    assert.equal(R.startFor(d, 'cosrx'), null);
+    assert.equal(suggested(d, 5), 'serum');
+    assert.equal(suggested(d, 6), 'cosrx');
+  }
+});
+test('a later date saved before still counts', () => {
+  const d = start(serum(1, 6), { kind: 'date', lastUsed: night(0) });
+  const both = log([[-5, 'cosrx']], d);
+  assert.equal(status(both, 6).lastUsed, night(0));
+  assert.equal(suggested(both, 6), 'serum');
+});
+test('an old COSRX added after "I don\'t remember" doesn\'t shorten the wait', () => {
+  let d = start(serum(1, 7), { kind: 'unsure' });
+  d = R.addEntry(d, { kind: 'used', productId: 'cosrx', night: night(-12), now: at(1, 13), addedLater: true });
+  assert.equal(suggested(d, 7), 'serum');
+  assert.equal(suggested(d, 8), 'cosrx');
+});
+test('no COSRX in the log: asks at any time of day, serum until answered', () => {
+  const d = log([[-3, 'serum'], [-2, 'skipped']]);
   assert.deepEqual(R.openingSheet(d, at(1, 10)), { kind: 'start', productId: 'cosrx' });
   assert.deepEqual(R.openingSheet(d, at(1, 22)), { kind: 'start', productId: 'cosrx' });
   assert.equal(suggested(d, 1), 'serum');
@@ -110,16 +154,17 @@ test('a date starts the 7-night count', () => {
   assert.equal(suggested(d, 4), 'serum');
   assert.equal(suggested(d, 5), 'cosrx');
 });
-test('a later COSRX in the log counts instead of the date or "long ago"', () => {
+test('a later COSRX in the log counts instead of an earlier date', () => {
   const before = log([[-2, 'cosrx'], [-1, 'serum'], [0, 'serum']]);
-  for (const a of [{ kind: 'date', lastUsed: night(-10) }, { kind: 'long-ago' }]) {
-    const d = R.setStart(before, { productId: 'cosrx', now: at(1, 12), ...a });
-    assert.equal(status(d, 1).lastUsed, night(-2));
-    assert.equal(suggested(d, 1), 'serum');
-  }
+  const d = R.setStart(before, { productId: 'cosrx', now: at(1, 12), kind: 'date', lastUsed: night(-10) });
+  assert.equal(status(d, 1).lastUsed, night(-2));
+  assert.equal(suggested(d, 1), 'serum');
 });
-test('"More than a week ago / never" makes it due now', () => assert.equal(suggested(start(), 1), 'cosrx'));
-test('"Not sure" waits 7 nights from the day it was answered', () => {
+test('a date 7 or more nights ago makes it due now', () => assert.equal(suggested(start(), 1), 'cosrx'));
+test('"More than a week ago / never" can no longer be saved', () => {
+  assert.throws(() => start([], { kind: 'long-ago' }));
+});
+test('"I don\'t remember" waits 7 nights from the day it was answered', () => {
   const d = start(serum(1, 7), { kind: 'unsure' });
   assert.equal(suggested(d, 1), 'serum');
   assert.equal(suggested(d, 7), 'serum');
@@ -131,11 +176,6 @@ test('only accepts a real date up to last night', () => {
     assert.throws(() => start([], { kind: 'date', lastUsed }));
   }
   assert.equal(start([], { kind: 'date', lastUsed: night(0) }).starts.cosrx.lastUsed, night(0));
-});
-test('accepts tonight only when tonight\'s COSRX is already logged', () => {
-  const d = log([[1, 'cosrx']]);
-  assert.equal(R.latestStartDate(d, 'cosrx', at(1, 22)), night(1));
-  assert.equal(R.latestStartDate(R.emptyData(), 'cosrx', at(1, 22)), night(0));
 });
 test('unlogged nights before the answer (the trip) are covered by it', () => {
   const d = R.setStart(log([[-15, 'cosrx']]), { productId: 'cosrx', kind: 'date', lastUsed: night(-15), now: at(1, 12) });
@@ -400,7 +440,7 @@ test('every version 2 entry is kept, and the old copy is untouched', () => {
 });
 test('an old "Not sure" stays in History without forcing a rest night', () => {
   const d = R.setStart(R.loadData(fakeStorage({ [R.V2_STORAGE_KEY]: v2Log })),
-    { productId: 'cosrx', kind: 'long-ago', now: at(-1, 12) });
+    { productId: 'cosrx', kind: 'date', lastUsed: night(-5), now: at(-1, 12) });
   assert.equal(R.skinSuggestion(d, night(-1)).id, 'serum');
   assert.equal(R.skinEntryFor(d, night(-2)).kind, 'unsure');
 });

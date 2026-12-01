@@ -43,12 +43,17 @@ name they were logged with.
 - Logging the COSRX too early shows a warning. For a past night, it checks before and after.
 - A skipped night is a fact. It never changes the COSRX count or forces a rest night. A missing
   entry is unknown and is never treated as a skip.
-- On first open, the app asks when the COSRX was last used and won't suggest it until that's
-  answered. "Not sure" waits 7 nights from that day. A later COSRX in the log takes priority.
+- The count uses the last COSRX in the log, without asking. Only if there's none at all, the
+  app asks when it was last used and won't suggest it until that's answered. "I don't
+  remember" waits 7 nights from that day. The latest definite use always counts.
+- If an older version saved "not sure" or "more than a week ago / never" when the COSRX was
+  already in the log, that answer is ignored. A saved date still counts.
 - If the COSRX is due and the last 1 or 2 nights have no skincare entry, the app asks about
   them. "Yes, or not sure" waits 7 nights from the latest of those nights.
 - After 3 or more nights in a row without a skincare entry, it doesn't ask. The last of those
   nights counts as a possible COSRX night, so the app waits 7 nights from it.
+- The date strip shows 7 days ending today; swipe for earlier ones. Dates are always in
+  English, so the app uses its own calendar instead of the phone's date field.
 - Answers to these questions aren't log entries and have no markers. They appear as notes in
   History with Undo, and a real entry for that night replaces a last-night answer.
 - Chin cream is logged separately from the face, on COSRX nights too. Day 1 is the day it's
@@ -71,7 +76,7 @@ node tests/rules.test.js
 
 ## Releasing an update
 
-Change the version (`routine-tracker-v4`) to the next number in `index.html`, `style.css`,
+Change the version (`routine-tracker-v5`) to the next number in `index.html`, `style.css`,
 `rules.js`, `app.js` and `service-worker.js`. **Without a new version, phones keep the old
 files.** The checks fail if the versions don't match. Then push to `main`.
 

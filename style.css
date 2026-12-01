@@ -1,4 +1,4 @@
-/* routine-tracker-v4 (must match the version in rules.js) */
+/* routine-tracker-v5 (must match the version in rules.js) */
 
 /* Palette: iPhone-style dark mode. Colour only where it carries meaning:
    rose = skincare, plum = haircare. Cards are always neutral. */
@@ -70,7 +70,7 @@ button:focus-visible {
   border-top: 1px solid var(--divider);
 }
 
-/* Weeks sit side by side; swipe sideways to go back in time. */
+/* 7-day pages sit side by side; swipe sideways to go back in time. */
 .weeks {
   display: flex;
   overflow-x: auto;
@@ -123,9 +123,6 @@ button:focus-visible {
 }
 
 .day:active .num { background: var(--card-raised); }
-
-.day:disabled { cursor: default; }
-.day:disabled .num { color: var(--text-secondary); opacity: 0.5; }
 
 /* Markers are the only colour in the strip.
    COSRX: filled rose dot. Serum: rose ring. Chin cream: rose triangle.
@@ -398,6 +395,9 @@ button:focus-visible {
   right: 0;
   bottom: 0;
   max-width: 480px;
+  max-height: calc(100% - env(safe-area-inset-top) - 12px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
   margin: 0 auto;
   padding: 12px 20px calc(28px + env(safe-area-inset-bottom));
   background: var(--card);
@@ -483,9 +483,60 @@ button:focus-visible {
   border-radius: 14px;
   background: var(--card-raised);
   color: var(--text);
-  font: inherit;
   font-size: 17px;
   text-align: center;
+}
+
+.calendar { margin-top: 12px; }
+.calendar[hidden] { display: none; }
+
+.calendar-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.calendar button {
+  min-height: 40px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 20px;
+  background: none;
+  font-size: 16px;
+}
+
+.calendar-head button {
+  width: 44px;
+  font-size: 26px;
+  line-height: 1;
+}
+
+.calendar-days {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  justify-items: center;
+}
+
+.calendar-days span {
+  padding: 4px 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.calendar-days button { width: 40px; }
+
+.calendar button.chosen {
+  background: var(--card-raised);
+  border-color: var(--text);
+}
+
+.calendar button:disabled {
+  color: var(--text-secondary);
+  opacity: 0.5;
+  cursor: default;
 }
 
 .sheet-actions {

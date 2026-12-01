@@ -1,6 +1,6 @@
 // Home screen: date strip, Track, History and the sheets.
 // Rules and storage live in rules.js.
-const APP_VERSION = 'routine-tracker-v4';
+const APP_VERSION = 'routine-tracker-v5';
 const R = window.Rules;
 
 const state = {
@@ -79,13 +79,10 @@ function dayTitle(night) {
   const prefix = night === today()
     ? 'Today'
     : d.toLocaleDateString('en-US', { weekday: 'long' });
-  return `${prefix}, ${d.getDate()} of ${month}`;
+  return `${prefix}, ${month} ${d.getDate()}`;
 }
 
-function shortDate(night) {
-  return R.parseNight(night).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
-}
-
+// "Sun, Nov 29", always in English, whatever the phone's language.
 function dayLabel(night) {
   return R.parseNight(night).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
 }
@@ -118,10 +115,11 @@ function byRoutine(a, b) {
   return ROUTINE_ORDER.indexOf(a.routine) - ROUTINE_ORDER.indexOf(b.routine);
 }
 
-// Monday of the week that contains `night`.
-function weekStart(night) {
-  const offset = (R.parseNight(night).getDay() + 6) % 7;
-  return R.addDays(night, -offset);
+// The strip is split into 7-day pages. The last one ends today, so recent
+// days are always in view. Returns the first day of the page with `night`.
+function pageStart(night) {
+  const pagesBack = Math.floor(R.nightsBetween(night, today()) / 7);
+  return R.addDays(today(), -7 * pagesBack - 6);
 }
 
 // One marker per kind of product used. Skipped and unsure nights get none.
@@ -153,20 +151,19 @@ const MIN_WEEKS_BACK = 8;
 function renderStrip() {
   const scroller = document.getElementById('weeks');
   const now = today();
-  const thisWeek = weekStart(now);
   const earliest = state.data.entries.reduce(
     (min, e) => (e.night < min ? e.night : min),
     R.addDays(now, -7 * MIN_WEEKS_BACK)
   );
 
   const weeks = [];
-  for (let w = weekStart(earliest); w <= thisWeek; w = R.addDays(w, 7)) {
+  for (let w = pageStart(earliest); w <= now; w = R.addDays(w, 7)) {
     weeks.push(renderWeek(w, now));
   }
   scroller.replaceChildren(...weeks);
 
-  // Show the week that holds the selected day.
-  const index = weeks.findIndex((w) => w.dataset.start === weekStart(selectedNight()));
+  // Show the page that holds the selected day.
+  const index = weeks.findIndex((w) => w.dataset.start === pageStart(selectedNight()));
   scroller.scrollLeft = index * scroller.clientWidth;
 }
 
@@ -182,7 +179,6 @@ function renderWeek(start, now) {
     const btn = el('button', {
       className: 'day',
       type: 'button',
-      disabled: night > now,
     }, [
       el('span', { className: 'letter', textContent: DAY_LETTERS[d.getDay()] }),
       el('span', { className: 'num', textContent: d.getDate() }),
@@ -221,7 +217,7 @@ function hairCard(night) {
   // Progress in plum; "last one Oct 30" stays secondary grey.
   const meta = hair.lastNight
     ? [el('span', { className: 'progress', textContent: `${hair.done} of ${hair.of} done` }),
-      ` · last one ${shortDate(hair.lastNight)}`]
+      ` · last one ${dayLabel(hair.lastNight)}`]
     : [el('span', { className: 'progress', textContent: 'No masks logged yet' })];
 
   const add = el('button', { className: 'add', type: 'button', textContent: '+' });
@@ -364,10 +360,16 @@ function renderHistory() {
       undo: undoAnswer(() => R.removeAnswer(state.data, answer.id)),
     }));
   }
-  for (const [productId, start] of Object.entries(state.data.starts)) {
+  for (const productId of Object.keys(state.data.starts)) {
     const product = R.productById(state.data, productId);
-    if (!product || start.answeredOn !== night) continue;
-    const when = { date: start.lastUsed && shortDate(start.lastUsed), 'long-ago': 'more than a week ago / never', unsure: 'not sure' };
+    const start = R.startFor(state.data, productId);
+    if (!product || !start || start.answeredOn !== night) continue;
+    // 'long-ago' is only in answers from an older version.
+    const when = {
+      date: start.lastUsed && dayLabel(start.lastUsed),
+      unsure: 'I don\'t remember',
+      'long-ago': 'more than a week ago / never',
+    };
     cards.push(historyCard({
       tone: 'skin', heading: 'Your answer',
       text: `Last ${product.nick}: ${when[start.kind]}`,
@@ -401,7 +403,7 @@ function isSheetOpen() {
 // buttons: [{ text, style: 'primary' | 'quiet' | undefined, onClick }]
 // tone: 'skin' (rose) or 'hair' (plum) colours the label and main button.
 // note: "Face (not the chin)"; context: "Last COSRX: 4 nights ago";
-// extra: elements shown above the buttons (checkbox, date).
+// extra: elements shown above the buttons (checkbox, date field).
 function showSheet({ tone = '', label, title, note = '', context = '', sub = '', extra = [], hint = '', buttons }) {
   sheetEl.querySelector('.sheet').dataset.tone = tone;
   const texts = { label, title, note, context, sub, hint };
@@ -437,38 +439,96 @@ function answerAndContinue(data) {
   checkOpeningSheet();
 }
 
-// "When did you last use the COSRX?" The latest one in the log is filled in.
+// A date field that opens a small calendar. The iPhone's own date field
+// always uses the phone's language, so this one keeps dates in English.
+// `max` is the latest day that can be picked; read the choice from `value`.
+function datePicker(max) {
+  const picker = { value: null };
+  const field = el('button', { type: 'button', className: 'date', textContent: 'Choose a date' });
+  const calendar = el('div', { className: 'calendar', hidden: true });
+  const firstOf = (night) => `${night.slice(0, 8)}01`;
+  let month = firstOf(max);
+
+  const toggle = (open) => {
+    calendar.hidden = !open;
+    field.setAttribute('aria-expanded', String(open));
+  };
+
+  const arrow = (text, label, target, disabled) => {
+    const btn = actionButton(text, () => { month = target; draw(); });
+    btn.disabled = disabled;
+    btn.setAttribute('aria-label', label);
+    return btn;
+  };
+
+  const draw = () => {
+    const first = R.parseNight(month);
+    const title = first.toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
+    const next = R.dateStr(new Date(first.getFullYear(), first.getMonth() + 1, 1));
+    const days = [];
+    for (let night = month; night < next; night = R.addDays(night, 1)) {
+      const chosen = night;
+      const btn = actionButton(String(R.parseNight(night).getDate()), () => {
+        picker.value = chosen;
+        field.textContent = dayLabel(chosen);
+        document.getElementById('sheet-hint').textContent = '';
+        draw();
+        toggle(false);
+        field.focus({ preventScroll: true });
+      }, night === picker.value ? 'chosen' : '');
+      btn.disabled = night > max;
+      btn.setAttribute('aria-label', dayLabel(night));
+      btn.setAttribute('aria-pressed', String(night === picker.value));
+      days.push(btn);
+    }
+    // Weeks start on Monday.
+    days[0].style.gridColumnStart = ((first.getDay() + 6) % 7) + 1;
+
+    calendar.replaceChildren(
+      el('div', { className: 'calendar-head' }, [
+        arrow('‹', 'Previous month', firstOf(R.addDays(month, -1)), false),
+        el('span', { textContent: title }),
+        arrow('›', 'Next month', next, next > max),
+      ]),
+      el('div', { className: 'calendar-days' }, [
+        ...[1, 2, 3, 4, 5, 6, 0].map((d) => el('span', { textContent: DAY_LETTERS[d] })),
+        ...days,
+      ]),
+    );
+  };
+
+  field.addEventListener('click', () => toggle(calendar.hidden));
+  toggle(false);
+  draw();
+  picker.elements = [field, calendar];
+  return picker;
+}
+
+// "When did you last use the COSRX?", only when it isn't in the log.
 function showStart(productId) {
   const product = R.productById(state.data, productId);
-  const max = R.latestStartDate(state.data, productId, new Date());
-  const logged = R.confirmedUses(state.data, productId).filter((n) => n <= max).pop() || '';
-  const input = el('input', { type: 'date', className: 'date', max, value: logged });
-  input.setAttribute('aria-label', `Date you last used the ${product.nick}`);
+  const picker = datePicker(R.latestStartDate(new Date()));
   const save = (fields) => answerAndContinue(
     R.setStart(state.data, { productId, now: new Date(), ...fields })
   );
 
   showSheet({
-    tone: 'skin', label: 'New routine',
+    tone: 'skin', label: 'Skincare',
     title: `When did you last use the ${product.nick}?`,
-    sub: logged ? `The last one in your log is ${dayLabel(logged)}.` : '',
-    extra: [input],
+    extra: picker.elements,
     buttons: [
       {
         text: 'Save this date',
         style: 'primary',
         onClick: () => {
-          if (!input.value || input.value > max) {
-            document.getElementById('sheet-hint').textContent = input.value
-              ? `Choose ${dayLabel(max)} or earlier.`
-              : 'Choose a date first.';
+          if (!picker.value) {
+            document.getElementById('sheet-hint').textContent = 'Choose a date first.';
             return;
           }
-          save({ kind: 'date', lastUsed: input.value });
+          save({ kind: 'date', lastUsed: picker.value });
         },
       },
-      { text: 'More than a week ago / never', onClick: () => save({ kind: 'long-ago' }) },
-      { text: 'Not sure', onClick: () => save({ kind: 'unsure' }) },
+      { text: 'I don\'t remember', onClick: () => save({ kind: 'unsure' }) },
     ],
   });
 }
@@ -521,7 +581,7 @@ function waitingText(product, night) {
   const reason = {
     gap: 'Some nights weren\'t logged',
     maybe: `You might have used the ${product.nick} since then`,
-    unsure: `You weren't sure when you last used the ${product.nick}`,
+    unsure: `You don't remember when you last used the ${product.nick}`,
   }[possible.reason];
   return `${reason}, so the ${product.nick} is waiting ${count(product.rule.nights, 'night')} to be safe.`;
 }
@@ -608,7 +668,7 @@ function showHair(night) {
   const hair = R.hairStatus(state.data, night);
   const log = (productId) => () => logAndClose({ kind: 'used', productId, night });
   const progress = hair.lastNight
-    ? `${hair.done} of ${hair.of} done · last one ${shortDate(hair.lastNight)}`
+    ? `${hair.done} of ${hair.of} done · last one ${dayLabel(hair.lastNight)}`
     : 'No masks logged yet';
 
   showSheet({
