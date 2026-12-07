@@ -93,9 +93,9 @@ test('a forgotten COSRX added later updates the count', () => {
 });
 test('the number of nights comes from the saved data', () => {
   const d = start([[1, 'cosrx'], ...serum(2, 4)]);
-  const products = d.products.map((p) => (p.id === 'cosrx' ? { ...p, name: 'New', rule: { type: 'interval', nights: 3 } } : p));
-  assert.equal(suggested({ ...d, products }, 3), 'serum');
-  assert.equal(suggested({ ...d, products }, 4), 'cosrx');
+  const routines = d.routines.map((r) => (r.id === 'cosrx' ? { ...r, name: 'New', rule: { type: 'interval', nights: 3 } } : r));
+  assert.equal(suggested({ ...d, routines }, 3), 'serum');
+  assert.equal(suggested({ ...d, routines }, 4), 'cosrx');
 });
 
 console.log('First open: when did you last use the COSRX?');
@@ -466,6 +466,8 @@ test('an unreadable log stops instead of starting empty, and nothing is written'
   const broken = [
     { [R.STORAGE_KEY]: '{oops', [R.V2_STORAGE_KEY]: v2Log },
     { [R.STORAGE_KEY]: '{"version":4}' },
+    { [R.V3_STORAGE_KEY]: '{"version":3}' },
+    { [R.V3_STORAGE_KEY]: '{oops' },
     { [R.STORAGE_KEY]: '' },
     { [R.V2_STORAGE_KEY]: '{oops' },
     { [R.V2_STORAGE_KEY]: '{"version":2}' },
@@ -486,10 +488,98 @@ test('a failed copy stops, and the old log is untouched', () => {
   assert.throws(() => R.loadData(ignored));
   assert.equal(full.store[R.V2_STORAGE_KEY], v2Log);
 });
-test('a new phone starts empty with the five products', () => {
+test('a new phone starts empty with the four routines', () => {
   const d = R.loadData(fakeStorage());
   assert.equal(d.entries.length, 0);
-  assert.deepEqual(d.products.map((p) => p.rule.type), ['nightly', 'interval', 'treatment', 'cycle', 'cycle']);
+  assert.deepEqual(d.routines.map((r) => [r.name, r.area, r.rule.type]), [
+    ['Dr. Reju-All Advanced Retino-Mela serum', 'face', 'nightly'],
+    ['COSRX BHA Blackhead Power Liquid', 'face', 'interval'],
+    ['Chin cream', 'chin', 'treatment'],
+    ['Hair masks', 'hair', 'cycle'],
+  ]);
+  assert.deepEqual(R.products(d).map((p) => p.id), ['serum', 'cosrx', 'chin-cream', 'mask-moisture', 'mask-repair']);
+});
+
+// Exactly what version 6 saved: the five products and a log using all of them.
+const v3Products = [
+  { id: 'serum', name: 'Dr. Reju-All Advanced Retino-Mela serum', nick: 'serum', category: 'skincare', marker: 'ring', rule: { type: 'nightly' } },
+  { id: 'cosrx', name: 'COSRX BHA Blackhead Power Liquid', nick: 'COSRX', category: 'skincare', marker: 'dot', rule: { type: 'interval', nights: 7 } },
+  { id: 'chin-cream', name: 'Chin cream', nick: 'chin cream', area: 'chin', category: 'skincare', marker: 'triangle', rule: { type: 'treatment', days: 30 } },
+  { id: 'mask-moisture', name: 'Garnier Fructis Hair Food Avocado Mask', nick: 'avocado mask', category: 'haircare', marker: 'diamond', rule: { type: 'cycle', role: 'repeat', uses: 3, partner: 'mask-repair' } },
+  { id: 'mask-repair', name: 'Yellow Reparative Mask', nick: 'repair mask', category: 'haircare', marker: 'diamond', rule: { type: 'cycle', role: 'once', partner: 'mask-moisture' } },
+];
+const v3Entry = (id, day, routine, kind, productId, product) =>
+  ({ id, night: night(day), routine, kind, productId, product, loggedAt: at(day, 22).toISOString(), addedLater: false });
+const v3Data = {
+  version: 3,
+  products: v3Products,
+  entries: [
+    v3Entry('a', 1, 'skin', 'used', 'cosrx', 'COSRX BHA Blackhead Power Liquid'),
+    v3Entry('b', 2, 'skin', 'used', 'serum', 'Dr. Reju-All Advanced Retino-Mela serum'),
+    v3Entry('c', 2, 'treatment', 'used', 'chin-cream', 'Chin cream'),
+    v3Entry('d', 2, 'hair', 'used', 'mask-moisture', 'Garnier Fructis Hair Food Avocado Mask'),
+    v3Entry('e', 3, 'skin', 'skipped', null, null),
+    v3Entry('f', 3, 'hair', 'used', 'mask-moisture', 'Garnier Fructis Hair Food Avocado Mask'),
+    v3Entry('g', 4, 'hair', 'used', 'mask-moisture', 'Garnier Fructis Hair Food Avocado Mask'),
+  ],
+  starts: { cosrx: { kind: 'date', lastUsed: night(-20), answeredOn: night(1) } },
+  answers: [{ id: 'q', productId: 'cosrx', nights: [night(5)], kind: 'no', answeredAt: at(6, 21).toISOString() }],
+  treatments: { 'chin-cream': { startedOn: night(2), keepGoing: false, finishedOn: null } },
+};
+const v3Text = JSON.stringify(v3Data);
+
+test('version 3 data is converted with every entry and answer, and kept as a backup', () => {
+  const s = fakeStorage({ [R.V3_STORAGE_KEY]: v3Text });
+  const d = R.loadData(s);
+  assert.equal(d.version, 4);
+  assert.deepEqual(d.entries, v3Data.entries);
+  assert.deepEqual(d.starts, v3Data.starts);
+  assert.deepEqual(d.answers, v3Data.answers);
+  assert.deepEqual(d.treatments, v3Data.treatments);
+  assert.deepEqual(d.routines, R.emptyData().routines);
+  assert.equal(s.store[R.V3_STORAGE_KEY], v3Text);
+  assert.deepEqual(JSON.parse(s.store[R.STORAGE_KEY]), d);
+  assert.deepEqual(R.loadData(s), d);
+});
+test('converted products are the same as before', () => {
+  const d = R.loadData(fakeStorage({ [R.V3_STORAGE_KEY]: v3Text }));
+  for (const old of v3Products) {
+    const p = R.productById(d, old.id);
+    for (const key of ['name', 'nick', 'category', 'marker']) assert.equal(p[key], old[key], `${old.id} ${key}`);
+    assert.deepEqual(p.rule, old.rule, old.id);
+  }
+});
+test('converted data gives the same suggestions as before', () => {
+  const d = R.loadData(fakeStorage({ [R.V3_STORAGE_KEY]: v3Text }));
+  assert.equal(R.skinSuggestion(d, night(7)).id, 'serum');
+  assert.deepEqual(R.intervalStatus(d, 'cosrx', night(8)).ask, [night(6), night(7)]);
+  assert.equal(R.hairStatus(d, night(5)).next, 'mask-repair');
+  assert.equal(R.treatmentStatus(d, 'chin-cream', night(5)).day, 4);
+  assert.deepEqual(R.productsIn(d, 'skin').map((p) => p.id), ['serum', 'cosrx']);
+  assert.deepEqual(R.productsIn(d, 'treatment').map((p) => p.id), ['chin-cream']);
+  assert.deepEqual(R.productsIn(d, 'hair').map((p) => p.id), ['mask-moisture', 'mask-repair']);
+});
+test('new entries still point to the same products', () => {
+  let d = R.loadData(fakeStorage({ [R.V3_STORAGE_KEY]: v3Text }));
+  d = R.addEntry(d, { kind: 'used', productId: 'mask-repair', night: night(5), now: at(5, 22) });
+  d = R.addEntry(d, { kind: 'used', productId: 'chin-cream', night: night(5), now: at(5, 22, 1) });
+  assert.deepEqual(d.entries.slice(-2).map((e) => [e.routine, e.productId, e.product]),
+    [['hair', 'mask-repair', 'Yellow Reparative Mask'], ['treatment', 'chin-cream', 'Chin cream']]);
+  assert.equal(R.hairStatus(d, night(6)).next, 'mask-moisture');
+});
+test('a saved routine with wrong settings stops instead of loading', () => {
+  const d = R.emptyData();
+  const bad = [
+    { ...d.routines[1], rule: { type: 'interval', nights: 0 } },
+    { ...d.routines[0], area: 'neck' },
+    { ...d.routines[2], rule: { type: 'treatment' } },
+    { ...d.routines[3], rule: { ...d.routines[3].rule, then: d.routines[3].rule.repeat } },
+  ];
+  for (const r of bad) {
+    const routines = d.routines.map((x) => (x.id === r.id ? r : x));
+    assert.throws(() => R.saveData({ ...d, routines }, fakeStorage()));
+  }
+  assert.throws(() => R.saveData({ ...d, routines: [...d.routines, d.routines[0]] }, fakeStorage()));
 });
 
 console.log('Updates');

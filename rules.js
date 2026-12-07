@@ -6,7 +6,7 @@
 (function (root) {
   // Must match the version in index.html, app.js, style.css and
   // service-worker.js, so old and new files never run together.
-  const VERSION = 'routine-tracker-v6';
+  const VERSION = 'routine-tracker-v7';
 
   // A "night" runs from 4:00 am to 3:59 am the next day, so logging at
   // 3 am after a late night still counts for the evening before.
@@ -18,51 +18,54 @@
   // "once every N nights" product and waits N nights from there.
   const GAP_NIGHTS = 3;
 
-  const STORAGE_KEY = 'routineTracker.v3';
+  const STORAGE_KEY = 'routineTracker.v4';
+  const V3_STORAGE_KEY = 'routineTracker.v3';
   const V2_STORAGE_KEY = 'routineTracker.v2';
   const V1_STORAGE_KEY = 'routineTracker.skincare.log';
 
-  // The starting routine. It's copied into the saved data the first time this
-  // version runs; after that, the saved copy is the one that counts.
+  const AREAS = ['face', 'chin', 'hair'];
+  const RULE_TYPES = ['nightly', 'interval', 'cycle', 'treatment'];
+
+  // The starting routines. They're copied into the saved data the first time;
+  // after that, the saved copy is the one that counts.
   //
-  // id:       permanent; entries point to it, so names can change freely
-  // name:     full name; `nick` is how it's called in sentences
-  // category: 'skincare' | 'haircare'
-  // area:     only for a product with its own spot (the face product avoids it)
-  // marker:   'dot' | 'ring' | 'triangle' | 'diamond'
+  // id:     permanent; entries point to it, so names can change freely
+  // name:   full name; `nick` is how it's called in sentences
+  // area:   'face' | 'chin' | 'hair'. Face routines share one product a night;
+  //         a chin routine is logged on its own, independent of the face.
+  // marker: 'dot' | 'ring' | 'triangle' | 'diamond'
   // rule, one of four types:
-  //   { type: 'nightly' }
-  //   { type: 'interval', nights }                       once every N nights, alone
-  //   { type: 'cycle', role: 'repeat', uses, partner }   X uses of this one...
-  //   { type: 'cycle', role: 'once', partner }           ...then 1 of this one
-  //   { type: 'treatment', days }                        started manually
-  const DEFAULT_PRODUCTS = [
+  //   { type: 'nightly' }                        every night
+  //   { type: 'interval', nights }               once every N nights, alone
+  //                                              (replaces the nightly one)
+  //   { type: 'cycle', uses, repeat, then }      X of `repeat`, then 1 of `then`;
+  //                                              each is { id, name, nick }
+  //   { type: 'treatment', days }                N days, started manually
+  const DEFAULT_ROUTINES = [
     {
       id: 'serum', name: 'Dr. Reju-All Advanced Retino-Mela serum', nick: 'serum',
-      category: 'skincare', marker: 'ring', rule: { type: 'nightly' },
+      area: 'face', marker: 'ring', rule: { type: 'nightly' },
     },
     {
       id: 'cosrx', name: 'COSRX BHA Blackhead Power Liquid', nick: 'COSRX',
-      category: 'skincare', marker: 'dot', rule: { type: 'interval', nights: 7 },
+      area: 'face', marker: 'dot', rule: { type: 'interval', nights: 7 },
     },
     {
-      id: 'chin-cream', name: 'Chin cream', nick: 'chin cream', area: 'chin',
-      category: 'skincare', marker: 'triangle', rule: { type: 'treatment', days: 30 },
+      id: 'chin-cream', name: 'Chin cream', nick: 'chin cream',
+      area: 'chin', marker: 'triangle', rule: { type: 'treatment', days: 30 },
     },
     {
-      id: 'mask-moisture', name: 'Garnier Fructis Hair Food Avocado Mask', nick: 'avocado mask',
-      category: 'haircare', marker: 'diamond',
-      rule: { type: 'cycle', role: 'repeat', uses: 3, partner: 'mask-repair' },
-    },
-    {
-      id: 'mask-repair', name: 'Yellow Reparative Mask', nick: 'repair mask',
-      category: 'haircare', marker: 'diamond',
-      rule: { type: 'cycle', role: 'once', partner: 'mask-moisture' },
+      id: 'hair-masks', name: 'Hair masks', nick: 'hair mask', area: 'hair', marker: 'diamond',
+      rule: {
+        type: 'cycle', uses: 3,
+        repeat: { id: 'mask-moisture', name: 'Garnier Fructis Hair Food Avocado Mask', nick: 'avocado mask' },
+        then: { id: 'mask-repair', name: 'Yellow Reparative Mask', nick: 'repair mask' },
+      },
     },
   ];
 
   // Everything saved on the phone:
-  //   products    see above
+  //   routines    see above (products are worked out from them)
   //   entries     what was used or skipped
   //   starts      { [productId]: { kind: 'date' | 'unsure', lastUsed, answeredOn } }
   //               the answer to "When did you last use it?", asked only when
@@ -72,8 +75,8 @@
   //   treatments  { [productId]: { startedOn, keepGoing, finishedOn } }
   function emptyData() {
     return {
-      version: 3,
-      products: JSON.parse(JSON.stringify(DEFAULT_PRODUCTS)),
+      version: 4,
+      routines: JSON.parse(JSON.stringify(DEFAULT_ROUTINES)),
       entries: [],
       starts: {},
       answers: [],
@@ -82,19 +85,49 @@
   }
 
   // ---------- Products ----------
+  // A product is something that can be logged. Each routine is one product,
+  // except a cycle, which has two. Products are worked out from the routines:
+  //   { id, routineId, name, nick, area, category, marker, rule }
+  //   category: 'skincare' (face and chin) | 'haircare'
+  //   a cycle's rule becomes, for each of its two products:
+  //     { type: 'cycle', role: 'repeat', uses, partner }   X uses of this one...
+  //     { type: 'cycle', role: 'once', partner }           ...then 1 of this one
 
-  function productById(data, id) {
-    return data.products.find((p) => p.id === id) || null;
+  function productsOfRoutines(routines) {
+    return routines.flatMap((r) => {
+      const base = {
+        routineId: r.id, area: r.area, category: r.area === 'hair' ? 'haircare' : 'skincare', marker: r.marker,
+      };
+      if (r.rule.type !== 'cycle') return [{ ...base, id: r.id, name: r.name, nick: r.nick, rule: r.rule }];
+      const { uses, repeat, then } = r.rule;
+      return [
+        { ...base, ...repeat, rule: { type: 'cycle', role: 'repeat', uses, partner: then.id } },
+        { ...base, ...then, rule: { type: 'cycle', role: 'once', partner: repeat.id } },
+      ];
+    });
   }
 
-  // Which log a product belongs to. Each one is independent of the others.
+  const productCache = new WeakMap();
+  function products(data) {
+    if (!productCache.has(data.routines)) productCache.set(data.routines, productsOfRoutines(data.routines));
+    return productCache.get(data.routines);
+  }
+
+  function productById(data, id) {
+    return products(data).find((p) => p.id === id) || null;
+  }
+
+  // Which log a product belongs to. Each one is independent of the others:
+  //   'skin'       the face: one product a night
+  //   'treatment'  its own checkbox (a treatment, or anything on the chin)
+  //   'hair'
   function routineOf(product) {
-    if (product.rule.type === 'treatment') return 'treatment';
-    return product.category === 'haircare' ? 'hair' : 'skin';
+    if (product.rule.type === 'treatment' || product.area === 'chin') return 'treatment';
+    return product.area === 'hair' ? 'hair' : 'skin';
   }
 
   function productsIn(data, routine) {
-    return data.products.filter((p) => routineOf(p) === routine);
+    return products(data).filter((p) => routineOf(p) === routine);
   }
 
   // ---------- Dates and nights ----------
@@ -507,7 +540,7 @@
         routine: 'skin',
         kind: slot ? 'used' : 'skipped',
         slot,
-        product: slot ? DEFAULT_PRODUCTS.find((p) => p.id === SLOT_TO_PRODUCT[slot]).name : null,
+        product: slot ? productsOfRoutines(DEFAULT_ROUTINES).find((p) => p.id === SLOT_TO_PRODUCT[slot]).name : null,
         loggedAt: new Date(old.id).toISOString(),
         addedLater: false,
       });
@@ -529,17 +562,63 @@
     return { ...emptyData(), entries: sorted(entries) };
   }
 
+  // Version 3 kept a flat list of products, with a cycle as two products
+  // pointing to each other. Now each routine is one item with an area, and a
+  // cycle holds both of its products. Ids stay the same, so every entry,
+  // answer and treatment still points to the right product.
+  function migrateV3(old) {
+    if (!isObject(old) || old.version !== 3 || !Array.isArray(old.products)) {
+      throw new Error("Can't read the saved products");
+    }
+    const byId = new Map(old.products.map((p) => [p.id, p]));
+    const item = (p) => ({ id: p.id, name: p.name, nick: p.nick });
+    const routines = [];
+    for (const p of old.products) {
+      const area = p.area || (p.category === 'haircare' ? 'hair' : 'face');
+      const base = { name: p.name, nick: p.nick, area, marker: p.marker };
+      if (p.rule.type !== 'cycle') {
+        routines.push({ id: p.id, ...base, rule: { ...p.rule } });
+      } else if (p.rule.role === 'repeat') {
+        const then = byId.get(p.rule.partner);
+        if (!then) throw new Error(`Can't find the cycle partner of ${p.id}`);
+        const hair = area === 'hair';
+        routines.push({
+          id: p.id === 'mask-moisture' ? 'hair-masks' : `${p.id}-cycle`,
+          ...base,
+          name: hair ? 'Hair masks' : `${p.name} cycle`,
+          nick: hair ? 'hair mask' : p.nick,
+          rule: { type: 'cycle', uses: p.rule.uses, repeat: item(p), then: item(then) },
+        });
+      }
+    }
+    const { products: _old, ...rest } = old;
+    return { ...rest, version: 4, routines };
+  }
+
+  const isCount = (n) => Number.isInteger(n) && n >= 1;
+
+  function checkRoutine(r) {
+    const item = (i) => isObject(i) && i.id && i.name && i.nick;
+    if (!isObject(r) || !r.id || !r.name || !r.nick || !AREAS.includes(r.area) || !isObject(r.rule)) return false;
+    switch (r.rule.type) {
+      case 'nightly': return true;
+      case 'interval': return isCount(r.rule.nights);
+      case 'treatment': return isCount(r.rule.days);
+      case 'cycle': return isCount(r.rule.uses) && item(r.rule.repeat) && item(r.rule.then)
+        && r.rule.repeat.id !== r.rule.then.id;
+      default: return false;
+    }
+  }
+
   // Throws if the data isn't complete and readable.
   function checkData(data) {
     const check = (ok, what) => { if (!ok) throw new Error(`Can't read the saved ${what}`); };
-    check(isObject(data) && data.version === 3, 'data version');
-    check([data.products, data.entries, data.answers].every(Array.isArray), 'lists');
+    check(isObject(data) && data.version === 4, 'data version');
+    check([data.routines, data.entries, data.answers].every(Array.isArray), 'lists');
     check(isObject(data.starts) && isObject(data.treatments), 'routine status');
-    for (const p of data.products) {
-      check(isObject(p) && p.id && p.name && ['skincare', 'haircare'].includes(p.category)
-        && isObject(p.rule)
-        && ['nightly', 'interval', 'cycle', 'treatment'].includes(p.rule.type), 'product');
-    }
+    for (const r of data.routines) check(checkRoutine(r), 'routine');
+    const unique = (list) => new Set(list).size === list.length;
+    check(unique(data.routines.map((r) => r.id)) && unique(products(data).map((p) => p.id)), 'routine ids');
     for (const e of data.entries) {
       check(isObject(e) && e.id && isNight(e.night)
         && ['skin', 'treatment', 'hair'].includes(e.routine)
@@ -565,11 +644,14 @@
     const raw = storage.getItem(STORAGE_KEY);
     if (raw !== null) return checkData(JSON.parse(raw));
 
+    const v3 = storage.getItem(V3_STORAGE_KEY);
     const v2 = storage.getItem(V2_STORAGE_KEY);
     const v1 = storage.getItem(V1_STORAGE_KEY);
-    if (v2 === null && v1 === null) return emptyData();
+    if (v3 === null && v2 === null && v1 === null) return emptyData();
 
-    const data = migrateV2(v2 !== null ? JSON.parse(v2) : migrateV1(JSON.parse(v1)));
+    const data = v3 !== null
+      ? checkData(migrateV3(JSON.parse(v3)))
+      : migrateV2(v2 !== null ? JSON.parse(v2) : migrateV1(JSON.parse(v1)));
     saveData(data, storage);
     return data;
   }
@@ -584,8 +666,8 @@
   // loadData/saveData are deliberately not called load/save: an older app.js
   // must fail to start with this file instead of mixing data formats.
   const Rules = {
-    VERSION, STORAGE_KEY, V2_STORAGE_KEY, V1_STORAGE_KEY, emptyData,
-    productById, routineOf, productsIn,
+    VERSION, STORAGE_KEY, V3_STORAGE_KEY, V2_STORAGE_KEY, V1_STORAGE_KEY, emptyData,
+    products, productById, routineOf, productsIn,
     nightOf, addDays, nightsBetween, isEvening, parseNight, dateStr,
     entriesForNight, skinEntryFor, treatmentEntryFor, addEntry, removeEntry,
     latestStartDate, setStart, startFor, removeStart, addAnswer, removeAnswer, answersForNight,

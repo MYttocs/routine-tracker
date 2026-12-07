@@ -1,6 +1,6 @@
 // Home screen: date strip, Track, History and the sheets.
 // Rules and storage live in rules.js.
-const APP_VERSION = 'routine-tracker-v6';
+const APP_VERSION = 'routine-tracker-v7';
 const R = window.Rules;
 
 const state = {
@@ -133,7 +133,7 @@ function markersFor(entries) {
 
 function renderLegend() {
   const labels = new Map();
-  for (const p of state.data.products) {
+  for (const p of R.products(state.data)) {
     // A treatment joins the legend once it's started.
     if (p.rule.type === 'treatment' && !state.data.treatments[p.id]) continue;
     if (!labels.has(p.marker)) {
@@ -641,7 +641,7 @@ function showAsk(productId, nights) {
 // "Face (not the chin)" while a treatment with its own spot is running.
 function faceNote(night) {
   const areas = R.productsIn(state.data, 'treatment')
-    .filter((p) => p.area && R.treatmentCovers(state.data, p.id, night))
+    .filter((p) => p.area !== 'face' && R.treatmentCovers(state.data, p.id, night))
     .map((p) => p.area);
   return areas.length ? `Face (not the ${areas.join(' or ')})` : '';
 }

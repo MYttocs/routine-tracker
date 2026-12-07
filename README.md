@@ -19,20 +19,24 @@ It follows the routine entered in it and doesn't replace a dermatologist.
 
 ## Products and rules
 
-Each product has a permanent `id`, a name, a category and one of four rule types:
+The routines are saved data, not code. Each routine has a permanent `id`, a name, an area
+(`face`, `chin` or `hair`) and one of four rule types with its settings:
 
 | Rule | Example |
 |---|---|
 | `nightly` | Serum |
 | `interval`: once every N nights, alone | COSRX, 7 nights |
-| `cycle`: X uses, then 1 of its partner | 3 moisture masks, then 1 repair |
+| `cycle`: X of one product, then 1 of another | Hair masks: 3 moisture, then 1 repair |
 | `treatment`: N days, started manually | Chin cream, 30 days |
 
-`DEFAULT_PRODUCTS` in `rules.js` is only the starting routine. It's copied into the phone's
-saved data the first time this version runs, and the saved copy is used from then on. Changing
-`DEFAULT_PRODUCTS` later doesn't change a phone that already has data: until there's a Routine
-screen, that needs a data update in `loadData`. Never change an `id`. Past entries keep the
-name they were logged with.
+Face routines share one product a night: a due `interval` routine replaces the nightly one. A
+chin routine has its own checkbox, independent of the face. Face and chin share the Skincare
+card. A cycle is one routine that holds both of its products; every other routine is one
+product.
+
+`DEFAULT_ROUTINES` in `rules.js` is only the starting set. It's copied into the phone's saved
+data the first time, and the saved copy is used from then on. Never change an `id`: entries,
+answers and treatments point to it. Past entries keep the name they were logged with.
 
 ## Key rules
 
@@ -66,9 +70,9 @@ name they were logged with.
 
 ## Saved data
 
-Data is saved in the browser under `routineTracker.v3`. Logs from older versions are converted
-once, and the originals (`routineTracker.v2` and `routineTracker.skincare.log`) are kept as
-backups. If the saved data can't be read, the app stops and shows a message instead of starting
+Data is saved in the browser under `routineTracker.v4`. Logs from older versions are converted
+once, and the originals (`routineTracker.v3`, `routineTracker.v2` and
+`routineTracker.skincare.log`) are kept as backups. If the saved data can't be read, the app stops and shows a message instead of starting
 empty.
 
 ## Running the checks
@@ -79,7 +83,7 @@ node tests/rules.test.js
 
 ## Releasing an update
 
-Change the version (`routine-tracker-v6`) to the next number in `index.html`, `style.css`,
+Change the version (`routine-tracker-v7`) to the next number in `index.html`, `style.css`,
 `rules.js`, `app.js` and `service-worker.js`. **Without a new version, phones keep the old
 files.** The checks fail if the versions don't match. Then push to `main`.
 
