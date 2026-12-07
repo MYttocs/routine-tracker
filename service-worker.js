@@ -3,7 +3,7 @@
 //
 // To release an update, change this version here and in index.html, style.css,
 // rules.js and app.js. Without a new version, phones keep the files they have.
-const CACHE_NAME = 'routine-tracker-v5';
+const CACHE_NAME = 'routine-tracker-v6';
 const VERSIONED = [
   './index.html',
   './style.css',

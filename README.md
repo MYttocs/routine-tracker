@@ -56,6 +56,9 @@ name they were logged with.
   English, so the app uses its own calendar instead of the phone's date field.
 - Answers to these questions aren't log entries and have no markers. They appear as notes in
   History with Undo, and a real entry for that night replaces a last-night answer.
+- Track has one Skincare card: a chin cream checkbox, saved as soon as it's tapped, and
+  tonight's face product, logged through tonight's sheet (from 7 pm). The sheet is only about
+  the face. History shows both in one Skincare card, with separate markers in the strip.
 - Chin cream is logged separately from the face, on COSRX nights too. Day 1 is the day it's
   started, and missed nights still count as days. From day 30 the app asks "Keep going" or
   "Treatment finished"; it never ends the treatment itself.
@@ -76,7 +79,7 @@ node tests/rules.test.js
 
 ## Releasing an update
 
-Change the version (`routine-tracker-v5`) to the next number in `index.html`, `style.css`,
+Change the version (`routine-tracker-v6`) to the next number in `index.html`, `style.css`,
 `rules.js`, `app.js` and `service-worker.js`. **Without a new version, phones keep the old
 files.** The checks fail if the versions don't match. Then push to `main`.
 
