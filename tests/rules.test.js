@@ -430,9 +430,11 @@ test('every version 2 entry is kept, and the old copy is untouched', () => {
   const old = JSON.parse(v2Log).entries;
   assert.equal(d.entries.length, old.length);
   old.forEach(({ slot, ...rest }, i) => {
-    const { productId, ...entry } = d.entries[i];
+    const { productId, nick, area, marker, ...entry } = d.entries[i];
     assert.deepEqual(entry, rest);
   });
+  assert.deepEqual(d.entries.map((e) => [e.nick, e.area]),
+    [['COSRX', 'face'], ['serum', 'face'], [null, 'face'], [null, 'face'], ['avocado mask', 'hair'], ['repair mask', 'hair']]);
   assert.deepEqual(d.entries.map((e) => e.productId),
     ['cosrx', 'serum', null, null, 'mask-moisture', 'mask-repair']);
   assert.equal(s.store[R.V2_STORAGE_KEY], v2Log);
@@ -531,8 +533,13 @@ const v3Text = JSON.stringify(v3Data);
 test('version 3 data is converted with every entry and answer, and kept as a backup', () => {
   const s = fakeStorage({ [R.V3_STORAGE_KEY]: v3Text });
   const d = R.loadData(s);
-  assert.equal(d.version, 4);
-  assert.deepEqual(d.entries, v3Data.entries);
+  assert.equal(d.version, 5);
+  assert.deepEqual(d.entries.map(({ nick, area, marker, ...e }) => e), v3Data.entries);
+  assert.deepEqual(d.entries.map((e) => [e.productId, e.nick, e.area, e.marker]), [
+    ['cosrx', 'COSRX', 'face', 'dot'], ['serum', 'serum', 'face', 'ring'], ['chin-cream', 'chin cream', 'chin', 'triangle'],
+    ['mask-moisture', 'avocado mask', 'hair', 'diamond'], [null, null, 'face', null],
+    ['mask-moisture', 'avocado mask', 'hair', 'diamond'], ['mask-moisture', 'avocado mask', 'hair', 'diamond'],
+  ]);
   assert.deepEqual(d.starts, v3Data.starts);
   assert.deepEqual(d.answers, v3Data.answers);
   assert.deepEqual(d.treatments, v3Data.treatments);
@@ -580,6 +587,98 @@ test('a saved routine with wrong settings stops instead of loading', () => {
     assert.throws(() => R.saveData({ ...d, routines }, fakeStorage()));
   }
   assert.throws(() => R.saveData({ ...d, routines: [...d.routines, d.routines[0]] }, fakeStorage()));
+});
+
+test('version 4 data is converted, and kept as a backup', () => {
+  const v3 = fakeStorage({ [R.V3_STORAGE_KEY]: v3Text });
+  const fromV3 = R.loadData(v3);
+  const { nick, area, marker, ...plain } = fromV3.entries[0];
+  const v4 = { ...fromV3, version: 4, routines: fromV3.routines.map(({ paused, ...r }) => r),
+    entries: fromV3.entries.map(({ nick, area, marker, ...e }) => e) };
+  const v4Text = JSON.stringify(v4);
+  const s = fakeStorage({ [R.V4_STORAGE_KEY]: v4Text, [R.V3_STORAGE_KEY]: '{oops' });
+  assert.deepEqual(R.loadData(s), fromV3);
+  assert.equal(s.store[R.V4_STORAGE_KEY], v4Text);
+  assert.ok(plain.product);
+});
+
+console.log('Editing routines');
+const routine = (d, id) => R.routineById(d, id);
+test('a rename changes the routine, not past entries', () => {
+  let d = log([[1, 'serum'], [2, 'chin-cream']], R.startTreatment(R.emptyData(), 'chin-cream', at(1, 12)));
+  d = R.editRoutine(d, 'serum', { name: 'New serum', nick: 'new serum' });
+  d = R.editRoutine(d, 'chin-cream', { name: 'Azelaic cream', nick: 'chin gel' });
+  assert.equal(R.productById(d, 'serum').name, 'New serum');
+  assert.deepEqual(d.entries.map((e) => [e.product, e.nick]),
+    [['Dr. Reju-All Advanced Retino-Mela serum', 'serum'], ['Chin cream', 'chin cream']]);
+  d = log([[3, 'serum']], d);
+  assert.deepEqual([d.entries[2].product, d.entries[2].nick], ['New serum', 'new serum']);
+});
+test('names are trimmed; ids, area and rule type never change', () => {
+  const d = R.editRoutine(R.emptyData(), 'cosrx', { name: '  BHA  ', nick: ' BHA ', nights: 5, days: 9, area: 'hair', id: 'x' });
+  assert.deepEqual(routine(d, 'cosrx'), { ...routine(R.emptyData(), 'cosrx'), name: 'BHA', nick: 'BHA', rule: { type: 'interval', nights: 5 } });
+});
+test('changing N nights changes when it is due', () => {
+  const d = log([[1, 'cosrx'], ...serum(2, 9)], start());
+  assert.equal(suggested(d, 6), 'serum');
+  assert.equal(suggested(R.editRoutine(d, 'cosrx', { nights: 5 }), 6), 'cosrx');
+  assert.equal(suggested(R.editRoutine(d, 'cosrx', { nights: 10 }), 8), 'serum');
+});
+test('changing the treatment length moves the check-in', () => {
+  const d = R.startTreatment(R.emptyData(), 'chin-cream', at(1, 12));
+  assert.equal(chin(d, 20).checkIn, false);
+  const short = R.editRoutine(d, 'chin-cream', { days: 20 });
+  assert.equal(chin(short, 20).checkIn, true);
+  assert.equal(chin(short, 20).days, 20);
+});
+test('cycle: length and product names; the products keep their ids', () => {
+  let d = log([[1, 'mask-moisture'], [2, 'mask-moisture']]);
+  assert.equal(R.hairStatus(d, night(3)).next, 'mask-moisture');
+  d = R.editRoutine(d, 'hair-masks', { uses: 2, repeatName: 'Avocado', thenName: 'Protein mask' });
+  assert.equal(R.hairStatus(d, night(3)).next, 'mask-repair');
+  assert.equal(R.productById(d, 'mask-repair').name, 'Protein mask');
+  assert.equal(R.productById(d, 'mask-moisture').name, 'Avocado');
+  assert.deepEqual(d.entries.map((e) => e.product), ['Garnier Fructis Hair Food Avocado Mask', 'Garnier Fructis Hair Food Avocado Mask']);
+});
+test('wrong settings are refused with a reason', () => {
+  const d = R.emptyData();
+  const refused = [
+    ['serum', { name: '  ' }, /name/], ['serum', { nick: '' }, /short name/],
+    ['serum', { name: 'x'.repeat(61) }, /name/],
+    ['cosrx', { nights: 1 }, /from 2 to 60/], ['cosrx', { nights: 2.5 }, /nights/], ['cosrx', { nights: NaN }, /nights/],
+    ['chin-cream', { days: 0 }, /days/], ['chin-cream', { days: 400 }, /days/],
+    ['hair-masks', { uses: 0 }, /in a row/], ['hair-masks', { thenName: ' ' }, /both products/],
+  ];
+  for (const [id, changes, reason] of refused) assert.throws(() => R.editRoutine(d, id, changes), reason, id);
+  assert.throws(() => R.editRoutine(d, 'nope', { name: 'x' }));
+});
+test('a paused routine is not suggested, asked about or shown', () => {
+  let d = log([[1, 'cosrx'], ...serum(2, 9)], start());
+  d = R.setPaused(d, 'cosrx', true);
+  assert.equal(suggested(d, 10), 'serum');
+  assert.equal(R.openingSheet(R.removeStart(R.removeEntry(d, d.entries[0].id), 'cosrx'), at(10, 21)).kind, 'tonight');
+  assert.equal(R.productById(d, 'cosrx').name, 'COSRX BHA Blackhead Power Liquid');
+  assert.equal(suggested(R.setPaused(d, 'cosrx', false), 10), 'cosrx');
+  d = R.setPaused(R.setPaused(R.startTreatment(d, 'chin-cream', at(1, 12)), 'chin-cream', true), 'hair-masks', true);
+  assert.deepEqual(R.productsIn(d, 'treatment'), []);
+  assert.equal(R.hairStatus(d, night(5)), null);
+});
+test('a deleted routine leaves its entries and names in the log', () => {
+  let d = log([[1, 'cosrx'], [2, 'serum']], start());
+  d = R.deleteRoutine(d, 'cosrx');
+  assert.equal(R.productById(d, 'cosrx'), null);
+  assert.deepEqual(d.entries.map((e) => [e.product, e.nick, e.marker]),
+    [['COSRX BHA Blackhead Power Liquid', 'COSRX', 'dot'], ['Dr. Reju-All Advanced Retino-Mela serum', 'serum', 'ring']]);
+  assert.equal(suggested(d, 20), 'serum');
+  assert.equal(R.openingSheet(d, at(20, 21)).kind, 'tonight');
+  const s = fakeStorage();
+  R.saveData(d, s);
+  assert.deepEqual(R.loadData(s), d);
+});
+test('with no face routine there is no tonight sheet', () => {
+  const d = R.deleteRoutine(R.deleteRoutine(R.emptyData(), 'serum'), 'cosrx');
+  assert.equal(R.skinSuggestion(d, night(5)), null);
+  assert.equal(R.openingSheet(d, at(5, 21)), null);
 });
 
 console.log('Updates');

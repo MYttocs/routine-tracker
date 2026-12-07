@@ -36,7 +36,22 @@ product.
 
 `DEFAULT_ROUTINES` in `rules.js` is only the starting set. It's copied into the phone's saved
 data the first time, and the saved copy is used from then on. Never change an `id`: entries,
-answers and treatments point to it. Past entries keep the name they were logged with.
+answers and treatments point to it.
+
+## Settings
+
+The gear at the top opens Settings:
+
+- **Export my log** saves everything as a `.json` file (on the iPhone, through the share
+  sheet, for example to Files). There's no import yet.
+- Each routine can be **edited** (names; N nights, cycle length or treatment length),
+  **paused** or **deleted**. Its id, area and rule type don't change.
+- A paused routine isn't suggested, asked about or shown in Track. Its past entries stay.
+  A treatment's days keep counting while it's paused.
+- A deleted routine is removed for good. Its entries stay in History.
+- Every entry saves the name, short name, area and marker it was logged with, so editing or
+  deleting a routine never changes History.
+- Questions wait while Settings is open and appear when you go back.
 
 ## Key rules
 
@@ -60,7 +75,7 @@ answers and treatments point to it. Past entries keep the name they were logged 
   English, so the app uses its own calendar instead of the phone's date field.
 - Answers to these questions aren't log entries and have no markers. They appear as notes in
   History with Undo, and a real entry for that night replaces a last-night answer.
-- Track has one Skincare card: a chin cream checkbox, saved as soon as it's tapped, and
+- Track has one Skincare card: a checkbox for each chin routine, saved as soon as it's tapped, and
   tonight's face product, logged through tonight's sheet (from 7 pm). The sheet is only about
   the face. History shows both in one Skincare card, with separate markers in the strip.
 - Chin cream is logged separately from the face, on COSRX nights too. Day 1 is the day it's
@@ -70,10 +85,10 @@ answers and treatments point to it. Past entries keep the name they were logged 
 
 ## Saved data
 
-Data is saved in the browser under `routineTracker.v4`. Logs from older versions are converted
-once, and the originals (`routineTracker.v3`, `routineTracker.v2` and
-`routineTracker.skincare.log`) are kept as backups. If the saved data can't be read, the app stops and shows a message instead of starting
-empty.
+Data is saved in the browser under `routineTracker.v5`. Logs from older versions are converted
+once, and the originals (`routineTracker.v4`, `routineTracker.v3`, `routineTracker.v2` and
+`routineTracker.skincare.log`) are kept as backups. If the saved data can't be read, the app
+stops and shows a message instead of starting empty.
 
 ## Running the checks
 
@@ -83,7 +98,7 @@ node tests/rules.test.js
 
 ## Releasing an update
 
-Change the version (`routine-tracker-v7`) to the next number in `index.html`, `style.css`,
+Change the version (`routine-tracker-v8`) to the next number in `index.html`, `style.css`,
 `rules.js`, `app.js` and `service-worker.js`. **Without a new version, phones keep the old
 files.** The checks fail if the versions don't match. Then push to `main`.
 

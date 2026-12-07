@@ -1,4 +1,4 @@
-/* routine-tracker-v7 (must match the version in rules.js) */
+/* routine-tracker-v8 (must match the version in rules.js) */
 
 /* Palette: iPhone-style dark mode. Colour only where it carries meaning:
    rose = skincare, plum = haircare. Cards are always neutral. */
@@ -54,9 +54,26 @@ button:focus-visible {
 /* ---------- Header ---------- */
 
 .top {
-  padding: 40px 16px 20px;
+  position: relative;
+  padding: 40px 56px 20px;
   text-align: center;
 }
+
+/* Settings (gear) on the right, Back on the left. */
+.top-button, .top-back {
+  position: absolute;
+  top: 33px;
+  min-width: 44px;
+  min-height: 44px;
+  border: none;
+  background: none;
+  color: var(--text-secondary);
+}
+
+.top-button { right: 8px; }
+.top-back { left: 8px; font-size: 17px; padding: 0 8px; }
+
+[hidden] { display: none !important; }
 
 .top h1 {
   margin: 0;
@@ -620,3 +637,71 @@ button:focus-visible {
 }
 
 button:active { opacity: 0.75; }
+
+/* ---------- Settings ---------- */
+
+.card p.first { margin-top: 0; }
+.card .meta:empty { display: none; }
+
+.card-head .tag {
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+
+.card.paused .routine-name { color: var(--text-secondary); }
+
+/* Edit, Pause and Delete side by side. */
+.card-actions.inline {
+  flex-direction: row;
+}
+
+.card-actions.inline button {
+  flex: 1;
+  min-height: 44px;
+  padding: 10px 8px;
+  font-size: 15px;
+}
+
+.card-actions button.danger, .sheet-actions button.danger { color: #FF6B6B; }
+
+/* Fields in the edit sheet. */
+.field {
+  display: block;
+  margin-top: 14px;
+  text-align: left;
+}
+
+.field:first-child { margin-top: 0; }
+
+.field span {
+  display: block;
+  margin-bottom: 6px;
+  color: var(--text-secondary);
+  font-size: 14px;
+}
+
+.field input {
+  display: block;
+  width: 100%;
+  min-height: 50px;
+  padding: 12px 14px;
+  border: 1px solid var(--divider);
+  border-radius: 14px;
+  background: var(--card-raised);
+  color: var(--text);
+  font: inherit;
+  /* 16px or more, so the iPhone doesn't zoom in. */
+  font-size: 17px;
+}
+
+.field input:focus {
+  outline: none;
+  border-color: var(--text-secondary);
+}
+
+.field small {
+  display: block;
+  margin-top: 6px;
+  color: var(--text-secondary);
+  font-size: 13px;
+}

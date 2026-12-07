@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en" data-version="routine-tracker-v7">
+<html lang="en" data-version="routine-tracker-v8">
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
@@ -15,9 +15,13 @@
 </head>
 <body>
 <main id="app">
+<div id="home">
 
   <header class="top">
     <h1 id="day-title">Today</h1>
+    <button id="open-settings" class="top-button" type="button" aria-label="Settings">
+      <svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>
+    </button>
   </header>
 
   <nav class="strip" aria-label="Choose a day">
@@ -38,6 +42,31 @@
     <div id="history-cards" class="cards"></div>
     <button id="add-forgot" class="add-forgot" type="button" hidden>+ Add something I forgot</button>
   </section>
+
+</div>
+
+<div id="settings" hidden>
+  <header class="top">
+    <button id="close-settings" class="top-back" type="button">‹ Back</button>
+    <h1>Settings</h1>
+  </header>
+
+  <section class="section">
+    <h2>Backup</h2>
+    <article class="card">
+      <p class="first">Save a copy of everything you've logged as a file, before changing your routines.</p>
+      <div class="card-actions">
+        <button id="export-log" class="primary" type="button">Export my log</button>
+      </div>
+      <p class="meta" id="export-status"></p>
+    </article>
+  </section>
+
+  <section class="section">
+    <h2>Routines</h2>
+    <div id="routine-cards" class="cards"></div>
+  </section>
+</div>
 
 </main>
 

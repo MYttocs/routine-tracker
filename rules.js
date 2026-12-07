@@ -6,7 +6,7 @@
 (function (root) {
   // Must match the version in index.html, app.js, style.css and
   // service-worker.js, so old and new files never run together.
-  const VERSION = 'routine-tracker-v7';
+  const VERSION = 'routine-tracker-v8';
 
   // A "night" runs from 4:00 am to 3:59 am the next day, so logging at
   // 3 am after a late night still counts for the evening before.
@@ -18,7 +18,8 @@
   // "once every N nights" product and waits N nights from there.
   const GAP_NIGHTS = 3;
 
-  const STORAGE_KEY = 'routineTracker.v4';
+  const STORAGE_KEY = 'routineTracker.v5';
+  const V4_STORAGE_KEY = 'routineTracker.v4';
   const V3_STORAGE_KEY = 'routineTracker.v3';
   const V2_STORAGE_KEY = 'routineTracker.v2';
   const V1_STORAGE_KEY = 'routineTracker.skincare.log';
@@ -34,6 +35,7 @@
   // area:   'face' | 'chin' | 'hair'. Face routines share one product a night;
   //         a chin routine is logged on its own, independent of the face.
   // marker: 'dot' | 'ring' | 'triangle' | 'diamond'
+  // paused: true while it's paused in Settings (hidden, history kept)
   // rule, one of four types:
   //   { type: 'nightly' }                        every night
   //   { type: 'interval', nights }               once every N nights, alone
@@ -44,18 +46,18 @@
   const DEFAULT_ROUTINES = [
     {
       id: 'serum', name: 'Dr. Reju-All Advanced Retino-Mela serum', nick: 'serum',
-      area: 'face', marker: 'ring', rule: { type: 'nightly' },
+      area: 'face', marker: 'ring', paused: false, rule: { type: 'nightly' },
     },
     {
       id: 'cosrx', name: 'COSRX BHA Blackhead Power Liquid', nick: 'COSRX',
-      area: 'face', marker: 'dot', rule: { type: 'interval', nights: 7 },
+      area: 'face', marker: 'dot', paused: false, rule: { type: 'interval', nights: 7 },
     },
     {
       id: 'chin-cream', name: 'Chin cream', nick: 'chin cream',
-      area: 'chin', marker: 'triangle', rule: { type: 'treatment', days: 30 },
+      area: 'chin', marker: 'triangle', paused: false, rule: { type: 'treatment', days: 30 },
     },
     {
-      id: 'hair-masks', name: 'Hair masks', nick: 'hair mask', area: 'hair', marker: 'diamond',
+      id: 'hair-masks', name: 'Hair masks', nick: 'hair mask', area: 'hair', marker: 'diamond', paused: false,
       rule: {
         type: 'cycle', uses: 3,
         repeat: { id: 'mask-moisture', name: 'Garnier Fructis Hair Food Avocado Mask', nick: 'avocado mask' },
@@ -75,7 +77,7 @@
   //   treatments  { [productId]: { startedOn, keepGoing, finishedOn } }
   function emptyData() {
     return {
-      version: 4,
+      version: 5,
       routines: JSON.parse(JSON.stringify(DEFAULT_ROUTINES)),
       entries: [],
       starts: {},
@@ -87,7 +89,7 @@
   // ---------- Products ----------
   // A product is something that can be logged. Each routine is one product,
   // except a cycle, which has two. Products are worked out from the routines:
-  //   { id, routineId, name, nick, area, category, marker, rule }
+  //   { id, routineId, name, nick, area, category, marker, paused, rule }
   //   category: 'skincare' (face and chin) | 'haircare'
   //   a cycle's rule becomes, for each of its two products:
   //     { type: 'cycle', role: 'repeat', uses, partner }   X uses of this one...
@@ -96,7 +98,8 @@
   function productsOfRoutines(routines) {
     return routines.flatMap((r) => {
       const base = {
-        routineId: r.id, area: r.area, category: r.area === 'hair' ? 'haircare' : 'skincare', marker: r.marker,
+        routineId: r.id, area: r.area, category: r.area === 'hair' ? 'haircare' : 'skincare',
+        marker: r.marker, paused: r.paused,
       };
       if (r.rule.type !== 'cycle') return [{ ...base, id: r.id, name: r.name, nick: r.nick, rule: r.rule }];
       const { uses, repeat, then } = r.rule;
@@ -126,8 +129,81 @@
     return product.area === 'hair' ? 'hair' : 'skin';
   }
 
+  // Only routines that aren't paused. productById still finds paused ones, so
+  // their past entries show normally.
   function productsIn(data, routine) {
-    return products(data).filter((p) => routineOf(p) === routine);
+    return products(data).filter((p) => !p.paused && routineOf(p) === routine);
+  }
+
+  // ---------- Editing routines ----------
+
+  const LIMITS = {
+    name: 60, nick: 30,
+    nights: [2, 60], uses: [1, 20], days: [1, 365],
+  };
+
+  function routineById(data, id) {
+    return data.routines.find((r) => r.id === id) || null;
+  }
+
+  // What's wrong with a routine's settings, in words, or null if nothing.
+  function routineProblem(r) {
+    const text = (value, max) => typeof value === 'string' && value.trim() && value.length <= max;
+    const within = (n, [min, max]) => Number.isInteger(n) && n >= min && n <= max;
+    if (!text(r.name, LIMITS.name)) return `Give it a name (up to ${LIMITS.name} letters).`;
+    if (!text(r.nick, LIMITS.nick)) return `Give it a short name (up to ${LIMITS.nick} letters).`;
+    if (!AREAS.includes(r.area)) return 'Choose face, chin or hair.';
+    const { rule } = r;
+    if (rule.type === 'interval' && !within(rule.nights, LIMITS.nights)) {
+      return `The number of nights must be from ${LIMITS.nights[0]} to ${LIMITS.nights[1]}.`;
+    }
+    if (rule.type === 'treatment' && !within(rule.days, LIMITS.days)) {
+      return `The length must be from ${LIMITS.days[0]} to ${LIMITS.days[1]} days.`;
+    }
+    if (rule.type === 'cycle') {
+      if (!within(rule.uses, LIMITS.uses)) return `"How many in a row" must be from ${LIMITS.uses[0]} to ${LIMITS.uses[1]}.`;
+      if (!text(rule.repeat.name, LIMITS.name) || !text(rule.then.name, LIMITS.name)) {
+        return `Give both products a name (up to ${LIMITS.name} letters).`;
+      }
+    }
+    return null;
+  }
+
+  // Changes a routine's names and settings. Its id, area, rule type and
+  // products' ids never change, so the log keeps pointing to it. Past entries
+  // keep the names they were logged with. Throws if a setting isn't valid.
+  //   changes: { name, nick, nights, days, uses, repeatName, thenName }
+  function editRoutine(data, id, changes) {
+    const old = routineById(data, id);
+    if (!old) throw new Error(`Unknown routine: ${id}`);
+    const trim = (value, fallback) => (typeof value === 'string' ? value.trim() : fallback);
+    const routine = { ...old, name: trim(changes.name, old.name), nick: trim(changes.nick, old.nick), rule: { ...old.rule } };
+    const { rule } = routine;
+    if (rule.type === 'interval' && 'nights' in changes) rule.nights = changes.nights;
+    if (rule.type === 'treatment' && 'days' in changes) rule.days = changes.days;
+    if (rule.type === 'cycle') {
+      if ('uses' in changes) rule.uses = changes.uses;
+      const item = (product, name) => {
+        const named = trim(name, product.name);
+        return named === product.name ? { ...product } : { ...product, name: named, nick: named.toLowerCase() };
+      };
+      rule.repeat = item(rule.repeat, changes.repeatName);
+      rule.then = item(rule.then, changes.thenName);
+    }
+    const problem = routineProblem(routine);
+    if (problem) throw new Error(problem);
+    return { ...data, routines: data.routines.map((r) => (r.id === id ? routine : r)) };
+  }
+
+  function setPaused(data, id, paused) {
+    if (!routineById(data, id)) throw new Error(`Unknown routine: ${id}`);
+    return { ...data, routines: data.routines.map((r) => (r.id === id ? { ...r, paused } : r)) };
+  }
+
+  // Removes the routine. Its entries stay in History with their saved names.
+  function deleteRoutine(data, id) {
+    if (!routineById(data, id)) throw new Error(`Unknown routine: ${id}`);
+    return { ...data, routines: data.routines.filter((r) => r.id !== id) };
   }
 
   // ---------- Dates and nights ----------
@@ -180,7 +256,10 @@
   //   id, night: 'YYYY-MM-DD', routine: 'skin' | 'treatment' | 'hair',
   //   kind: 'used' | 'skipped' ('unsure' only in entries from older versions),
   //   productId, product: name at the time of logging (both null unless used),
+  //   nick: short name at the time (null unless used), area: 'face' | 'chin' | 'hair',
+  //   marker: the product's marker at the time (null unless used),
   //   loggedAt: ISO string, addedLater: boolean
+  // Saving the names means editing or deleting a routine never changes History.
   // }
   // "Skipped" is a saved entry. "No entry" is the absence of one and is
   // never treated as a skip.
@@ -233,6 +312,9 @@
       kind,
       productId: product ? product.id : null,
       product: product ? product.name : null,
+      nick: product ? product.nick : null,
+      area: product ? product.area : 'face',
+      marker: product ? product.marker : null,
       loggedAt: now.toISOString(),
       addedLater,
     };
@@ -411,7 +493,7 @@
       const { ask } = intervalStatus(data, p.id, tonight);
       if (ask) return { kind: 'ask', productId: p.id, nights: ask };
     }
-    return isEvening(now) ? { kind: 'tonight' } : null;
+    return isEvening(now) && skinSuggestion(data, tonight) ? { kind: 'tonight' } : null;
   }
 
   // For adding a past night: the closest definite use that is too close to
@@ -559,7 +641,7 @@
       if (entry.kind === 'used' && !productId) throw new Error(`Unknown slot: ${slot}`);
       return { ...entry, productId };
     });
-    return { ...emptyData(), entries: sorted(entries) };
+    return { ...emptyData(), version: 4, entries: sorted(entries) };
   }
 
   // Version 3 kept a flat list of products, with a cycle as two products
@@ -595,11 +677,32 @@
     return { ...rest, version: 4, routines };
   }
 
+  // Version 5 adds "paused" to each routine and saves each entry's short
+  // name, area and marker, worked out from the routines as they are now
+  // (nothing could be renamed before this version).
+  function migrateV4(old) {
+    if (!isObject(old) || old.version !== 4 || !Array.isArray(old.routines) || !Array.isArray(old.entries)) {
+      throw new Error("Can't read the saved routines");
+    }
+    const all = productsOfRoutines(old.routines);
+    const entries = old.entries.map((e) => {
+      const p = e.kind === 'used' ? all.find((x) => x.id === e.productId) : null;
+      return {
+        ...e,
+        nick: p ? p.nick : null,
+        area: p ? p.area : 'face',
+        marker: p ? p.marker : null,
+      };
+    });
+    return { ...old, version: 5, routines: old.routines.map((r) => ({ ...r, paused: false })), entries };
+  }
+
   const isCount = (n) => Number.isInteger(n) && n >= 1;
 
   function checkRoutine(r) {
     const item = (i) => isObject(i) && i.id && i.name && i.nick;
-    if (!isObject(r) || !r.id || !r.name || !r.nick || !AREAS.includes(r.area) || !isObject(r.rule)) return false;
+    if (!isObject(r) || !r.id || !r.name || !r.nick || !AREAS.includes(r.area) || !isObject(r.rule)
+      || typeof r.paused !== 'boolean') return false;
     switch (r.rule.type) {
       case 'nightly': return true;
       case 'interval': return isCount(r.rule.nights);
@@ -613,7 +716,7 @@
   // Throws if the data isn't complete and readable.
   function checkData(data) {
     const check = (ok, what) => { if (!ok) throw new Error(`Can't read the saved ${what}`); };
-    check(isObject(data) && data.version === 4, 'data version');
+    check(isObject(data) && data.version === 5, 'data version');
     check([data.routines, data.entries, data.answers].every(Array.isArray), 'lists');
     check(isObject(data.starts) && isObject(data.treatments), 'routine status');
     for (const r of data.routines) check(checkRoutine(r), 'routine');
@@ -623,7 +726,7 @@
       check(isObject(e) && e.id && isNight(e.night)
         && ['skin', 'treatment', 'hair'].includes(e.routine)
         && ['used', 'skipped', 'unsure'].includes(e.kind)
-        && (e.kind !== 'used' || e.productId), 'entry');
+        && (e.kind !== 'used' || e.productId) && AREAS.includes(e.area), 'entry');
     }
     for (const a of data.answers) {
       check(isObject(a) && Array.isArray(a.nights) && a.nights.every(isNight), 'answer');
@@ -644,14 +747,17 @@
     const raw = storage.getItem(STORAGE_KEY);
     if (raw !== null) return checkData(JSON.parse(raw));
 
+    const v4 = storage.getItem(V4_STORAGE_KEY);
     const v3 = storage.getItem(V3_STORAGE_KEY);
     const v2 = storage.getItem(V2_STORAGE_KEY);
     const v1 = storage.getItem(V1_STORAGE_KEY);
-    if (v3 === null && v2 === null && v1 === null) return emptyData();
+    if (v4 === null && v3 === null && v2 === null && v1 === null) return emptyData();
 
-    const data = v3 !== null
-      ? checkData(migrateV3(JSON.parse(v3)))
-      : migrateV2(v2 !== null ? JSON.parse(v2) : migrateV1(JSON.parse(v1)));
+    let data;
+    if (v4 !== null) data = migrateV4(JSON.parse(v4));
+    else if (v3 !== null) data = migrateV4(migrateV3(JSON.parse(v3)));
+    else data = migrateV4(migrateV2(v2 !== null ? JSON.parse(v2) : migrateV1(JSON.parse(v1))));
+    checkData(data);
     saveData(data, storage);
     return data;
   }
@@ -666,8 +772,9 @@
   // loadData/saveData are deliberately not called load/save: an older app.js
   // must fail to start with this file instead of mixing data formats.
   const Rules = {
-    VERSION, STORAGE_KEY, V3_STORAGE_KEY, V2_STORAGE_KEY, V1_STORAGE_KEY, emptyData,
+    VERSION, STORAGE_KEY, V4_STORAGE_KEY, V3_STORAGE_KEY, V2_STORAGE_KEY, V1_STORAGE_KEY, emptyData,
     products, productById, routineOf, productsIn,
+    LIMITS, routineById, routineProblem, editRoutine, setPaused, deleteRoutine,
     nightOf, addDays, nightsBetween, isEvening, parseNight, dateStr,
     entriesForNight, skinEntryFor, treatmentEntryFor, addEntry, removeEntry,
     latestStartDate, setStart, startFor, removeStart, addAnswer, removeAnswer, answersForNight,

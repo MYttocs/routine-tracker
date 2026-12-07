@@ -1,11 +1,12 @@
 // Home screen: date strip, Track, History and the sheets.
 // Rules and storage live in rules.js.
-const APP_VERSION = 'routine-tracker-v7';
+const APP_VERSION = 'routine-tracker-v8';
 const R = window.Rules;
 
 const state = {
   data: null,
   selected: null, // night string; null means today
+  screen: 'home', // 'home' | 'settings'
 };
 
 // Small helper for building elements without innerHTML.
@@ -127,7 +128,7 @@ function markersFor(entries) {
   const markers = entries
     .filter((e) => e.kind === 'used')
     .sort(byRoutine)
-    .map((e) => R.productById(state.data, e.productId)?.marker);
+    .map((e) => R.productById(state.data, e.productId)?.marker || e.marker);
   return [...new Set(markers.filter(Boolean))];
 }
 
@@ -370,18 +371,18 @@ function hairCard(night) {
 // ---------- History ----------
 
 // Short names for the Skincare card: "Serum", "COSRX", or "Cream" on the chin.
+// They come from the entry, as it was called when it was logged, so editing a
+// routine never changes History.
 function entryName(entry) {
   if (entry.kind === 'skipped') return 'Skipped / rest night';
   if (entry.kind === 'unsure') return 'Not sure';
-  const product = R.productById(state.data, entry.productId);
-  if (!product) return entry.product;
-  const name = product.area ? product.nick.replace(new RegExp(`^${product.area}\\s+`, 'i'), '') : product.nick;
-  return capitalized(name);
+  const nick = entry.nick || entry.product;
+  const short = nick.replace(new RegExp(`^${entry.area}\\s+`, 'i'), '');
+  return capitalized(short || nick);
 }
 
 function entryArea(entry) {
-  const product = R.productById(state.data, entry.productId);
-  return entry.routine === 'treatment' && product && product.area ? capitalized(product.area) : 'Face';
+  return entry.area === 'chin' ? 'Chin' : 'Face';
 }
 
 function historyCard({ tone, heading, time, text, undo }) {
@@ -717,15 +718,17 @@ function logTonight(night, product) {
     return;
   }
   const instead = R.skinSuggestion(state.data, night);
+  const other = instead && instead.id !== product.id;
   showSheet({
     tone: 'skin', label: 'Heads up',
     title: early,
     note: faceNote(night),
     sub: `Wait at least ${count(product.rule.nights, 'night')} between uses.`,
     buttons: [
-      { text: `Use the ${instead.nick} instead`, style: 'primary', onClick: log(instead) },
+      other ? { text: `Use the ${instead.nick} instead`, style: 'primary', onClick: log(instead) } : null,
       { text: 'Log it anyway', onClick: log(product) },
-    ],
+      other ? null : { text: 'Cancel', style: 'quiet', onClick: closeSheet },
+    ].filter(Boolean),
   });
 }
 
@@ -790,7 +793,9 @@ function showAddForgot(night) {
       });
     }
   }
-  buttons.push({ text: 'Hair mask', onClick: () => showForgotHair(night) });
+  if (R.productsIn(state.data, 'hair').length) {
+    buttons.push({ text: 'Hair mask', onClick: () => showForgotHair(night) });
+  }
   buttons.push({ text: 'Cancel', style: 'quiet', onClick: closeSheet });
   showSheet({ label: dayLabel(night), title: 'What did you forget to log?', buttons });
 }
@@ -847,9 +852,186 @@ function showForgotHair(night) {
   });
 }
 
+// ---------- Settings ----------
+
+function showScreen(screen) {
+  state.screen = screen;
+  closeSheet();
+  render();
+  window.scrollTo(0, 0);
+}
+
+const AREA_NAMES = { face: 'Face', chin: 'Chin', hair: 'Hair' };
+const AREA_TONES = { face: 'skin', chin: 'skin', hair: 'hair' };
+const TYPE_NAMES = { nightly: 'Every night', interval: 'Once every N nights', cycle: 'Cycle', treatment: 'Treatment' };
+
+// "Once every 7 nights, alone"
+function ruleText(routine) {
+  const { rule } = routine;
+  switch (rule.type) {
+    case 'nightly': return 'Every night';
+    case 'interval': return `Once every ${rule.nights} nights, alone (replaces the nightly one)`;
+    case 'cycle': return `${rule.uses} × ${rule.repeat.name}, then 1 × ${rule.then.name}`;
+    case 'treatment': return `${count(rule.days, 'day')} treatment, started by you`;
+    default: return '';
+  }
+}
+
+function renderSettings() {
+  const order = ['face', 'chin', 'hair'];
+  const routines = [...state.data.routines].sort((a, b) => order.indexOf(a.area) - order.indexOf(b.area));
+  const cards = routines.map((routine) => el('article', {
+    className: `card ${AREA_TONES[routine.area]}${routine.paused ? ' paused' : ''}`,
+  }, [
+    el('div', { className: 'card-head' }, [
+      el('h3', { textContent: AREA_NAMES[routine.area] }),
+      routine.paused ? el('span', { className: 'tag', textContent: 'Paused' }) : null,
+    ]),
+    el('p', { className: 'routine-name', textContent: routine.name }),
+    el('p', { className: 'meta', textContent: routine.paused ? 'Paused · not shown in Track' : ruleText(routine) }),
+    el('div', { className: 'card-actions inline' }, [
+      actionButton('Edit', () => showEditRoutine(routine.id)),
+      actionButton(routine.paused ? 'Resume' : 'Pause',
+        () => setData(R.setPaused(state.data, routine.id, !routine.paused))),
+      actionButton('Delete', () => showDeleteRoutine(routine.id), 'danger'),
+    ]),
+  ]));
+  if (!cards.length) cards.push(el('p', { className: 'empty', textContent: 'No routines.' }));
+  document.getElementById('routine-cards').replaceChildren(...cards);
+}
+
+// A labelled text or number field for the edit sheet.
+function field(label, value, { number = false, help = '', max } = {}) {
+  const input = el('input', { value: value == null ? '' : String(value) });
+  if (number) {
+    input.type = 'text';
+    input.inputMode = 'numeric';
+    input.pattern = '[0-9]*';
+  } else {
+    input.type = 'text';
+    input.autocapitalize = 'sentences';
+    if (max) input.maxLength = max;
+  }
+  input.autocomplete = 'off';
+  const node = el('label', { className: 'field' }, [
+    el('span', { textContent: label }),
+    input,
+    help ? el('small', { textContent: help }) : null,
+  ]);
+  return { node, input, read: () => (number ? Number(input.value.trim() || NaN) : input.value) };
+}
+
+function showEditRoutine(id) {
+  const routine = R.routineById(state.data, id);
+  const { rule } = routine;
+  const L = R.LIMITS;
+  const fields = {};
+  if (rule.type === 'cycle') {
+    fields.name = field('Name', routine.name, { max: L.name });
+    fields.repeatName = field('Product used in a row', rule.repeat.name, { max: L.name });
+    fields.uses = field('How many in a row', rule.uses, { number: true, help: `From ${L.uses[0]} to ${L.uses[1]}` });
+    fields.thenName = field('Then 1 of', rule.then.name, { max: L.name });
+  } else {
+    fields.name = field('Name', routine.name, { max: L.name });
+    fields.nick = field('Short name', routine.nick, { max: L.nick, help: 'Used in sentences, like "Last COSRX: 3 nights ago"' });
+    if (rule.type === 'interval') {
+      fields.nights = field('Once every … nights', rule.nights, { number: true, help: `From ${L.nights[0]} to ${L.nights[1]}` });
+    }
+    if (rule.type === 'treatment') {
+      fields.days = field('Length in days', rule.days, { number: true, help: `From ${L.days[0]} to ${L.days[1]}` });
+    }
+  }
+
+  const save = () => {
+    const changes = Object.fromEntries(Object.entries(fields).map(([key, f]) => [key, f.read()]));
+    try {
+      const data = R.editRoutine(state.data, id, changes);
+      closeSheet();
+      setData(data);
+    } catch (err) {
+      document.getElementById('sheet-hint').textContent = err.message;
+    }
+  };
+
+  showSheet({
+    tone: AREA_TONES[routine.area],
+    label: `${AREA_NAMES[routine.area]} · ${TYPE_NAMES[rule.type]}`,
+    title: `Edit ${routine.name}`,
+    sub: 'Past entries keep the name they were logged with.',
+    extra: Object.values(fields).map((f) => f.node),
+    buttons: [
+      { text: 'Save', style: 'primary', onClick: save },
+      { text: 'Cancel', style: 'quiet', onClick: closeSheet },
+    ],
+  });
+}
+
+function showDeleteRoutine(id) {
+  const routine = R.routineById(state.data, id);
+  showSheet({
+    tone: AREA_TONES[routine.area],
+    label: AREA_NAMES[routine.area],
+    title: `Delete ${routine.name}?`,
+    sub: 'It disappears from Track and Settings, and can\'t be brought back. Everything you logged with it stays in History. To stop it for a while, pause it instead.',
+    buttons: [
+      {
+        text: 'Delete',
+        style: 'danger',
+        onClick: () => {
+          closeSheet();
+          setData(R.deleteRoutine(state.data, id));
+        },
+      },
+      routine.paused ? null : {
+        text: 'Pause instead',
+        onClick: () => {
+          closeSheet();
+          setData(R.setPaused(state.data, id, true));
+        },
+      },
+      { text: 'Cancel', style: 'quiet', onClick: closeSheet },
+    ].filter(Boolean),
+  });
+}
+
+// Everything saved, as a file. On the iPhone it opens the share sheet, where
+// "Save to Files" keeps a copy.
+async function exportLog() {
+  const status = document.getElementById('export-status');
+  const stamp = new Date();
+  const name = `routine-log-${R.dateStr(stamp)}.json`;
+  const text = JSON.stringify({ app: 'Routine Tracker', exportedAt: stamp.toISOString(), data: state.data }, null, 2);
+  const file = new File([text], name, { type: 'application/json' });
+  try {
+    if (navigator.canShare && navigator.canShare({ files: [file] })) {
+      await navigator.share({ files: [file], title: 'Routine log' });
+    } else {
+      const url = URL.createObjectURL(file);
+      const link = el('a', { href: url, download: name });
+      document.body.append(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
+    }
+    const n = state.data.entries.length;
+    status.textContent = `${name} is ready, with ${n} ${n === 1 ? 'entry' : 'entries'}. Keep it somewhere safe, like Files.`;
+  } catch (err) {
+    if (err.name === 'AbortError') return;
+    console.error(err);
+    status.textContent = 'The file couldn\'t be made. Try again.';
+  }
+}
+
 // ---------- Render and open ----------
 
 function render() {
+  const settings = state.screen === 'settings';
+  document.getElementById('home').hidden = settings;
+  document.getElementById('settings').hidden = !settings;
+  if (settings) {
+    renderSettings();
+    return;
+  }
   document.getElementById('day-title').textContent = dayTitle(selectedNight());
   document.getElementById('go-today').hidden = selectedNight() === today();
   renderLegend();
@@ -859,7 +1041,8 @@ function render() {
 }
 
 function checkOpeningSheet() {
-  if (isSheetOpen()) return;
+  // Questions wait until you're back from Settings.
+  if (isSheetOpen() || state.screen !== 'home') return;
   const next = R.openingSheet(state.data, new Date());
   if (!next) return;
   if (next.kind === 'start') showStart(next.productId);
@@ -882,6 +1065,12 @@ function startApp() {
     state.selected = null;
     render();
   });
+  document.getElementById('open-settings').addEventListener('click', () => showScreen('settings'));
+  document.getElementById('close-settings').addEventListener('click', () => {
+    showScreen('home');
+    checkOpeningSheet();
+  });
+  document.getElementById('export-log').addEventListener('click', exportLog);
 
   // Coming back to the app counts as opening it: move "today" forward if it's
   // past 4 am, and show the right sheet. A sheet left open from another day is
