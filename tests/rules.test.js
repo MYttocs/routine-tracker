@@ -681,6 +681,110 @@ test('with no face routine there is no tonight sheet', () => {
   assert.equal(R.openingSheet(d, at(5, 21)), null);
 });
 
+console.log('New routines');
+const add = (d, fields) => R.addRoutine(d, fields);
+test('a new "once every N nights" face routine asks when it was last used, then counts', () => {
+  const { data, id } = add(log(serum(2, 3), start([[1, 'cosrx']])), { type: 'interval', area: 'face', name: ' Glycolic toner ', nick: 'toner', nights: 4 });
+  const r = R.routineById(data, id);
+  assert.deepEqual([r.name, r.nick, r.area, r.paused, r.rule], ['Glycolic toner', 'toner', 'face', false, { type: 'interval', nights: 4 }]);
+  assert.equal(r.marker, 'square');
+  assert.deepEqual(R.openingSheet(data, at(4, 12)), { kind: 'start', productId: id });
+  let d = R.setStart(data, { productId: id, kind: 'date', lastUsed: night(1), now: at(4, 12) });
+  assert.equal(suggested(d, 4), 'serum');
+  d = log([[4, 'serum']], d);
+  assert.equal(suggested(d, 5), id);
+  d = log([[5, id]], d);
+  assert.equal(d.entries.at(-1).routine, 'skin');
+  assert.equal(suggested(d, 6), 'serum');
+});
+test('"I don\'t remember" for a new routine waits its N nights', () => {
+  let { data: d, id } = add(log(serum(2, 3), start([[1, 'cosrx']])), { type: 'interval', area: 'face', name: 'Toner', nights: 3 });
+  d = R.setStart(d, { productId: id, kind: 'unsure', now: at(4, 12) });
+  d = log(serum(4, 6), d);
+  assert.equal(suggested(d, 6), 'serum');
+  assert.equal(suggested(d, 7), id);
+});
+test('the short name is optional', () => {
+  const { data, id } = add(R.emptyData(), { type: 'treatment', area: 'face', name: 'Azelaic gel', nick: '  ', days: 14 });
+  assert.equal(R.routineById(data, id).nick, 'Azelaic gel');
+});
+test('a new chin routine every night: its own checkbox, independent of the face', () => {
+  const { data, id } = add(R.emptyData(), { type: 'nightly', area: 'chin', name: 'Chin serum' });
+  assert.deepEqual(R.productsIn(data, 'treatment').map((p) => p.id), ['chin-cream', id]);
+  assert.equal(R.coversNight(data, id, night(3)), true);
+  assert.equal(R.coversNight(data, 'chin-cream', night(3)), false);
+  const d = log([[3, 'serum'], [3, id]], data);
+  assert.deepEqual(d.entries.map((e) => [e.routine, e.area]), [['skin', 'face'], ['treatment', 'chin']]);
+  assert.throws(() => log([[3, id]], d), /already has/);
+  assert.equal(suggested(d, 4), 'serum');
+});
+test('a new treatment starts as a pickup, then counts days', () => {
+  let { data: d, id } = add(R.emptyData(), { type: 'treatment', area: 'chin', name: 'Chin gel', days: 10 });
+  assert.equal(R.treatmentStatus(d, id, night(1)).state, 'pickup');
+  d = R.startTreatment(d, id, at(1, 12));
+  assert.equal(R.treatmentStatus(d, id, night(10)).checkIn, true);
+  assert.equal(R.treatmentStatus(d, 'chin-cream', night(10)).state, 'pickup');
+});
+test('a new hair cycle replaces a paused one and counts only its own masks', () => {
+  let d = log([[1, 'mask-moisture'], [2, 'mask-moisture'], [3, 'mask-moisture']]);
+  assert.throws(() => add(d, { type: 'cycle', area: 'hair', name: 'Masks', uses: 2, repeatName: 'Oil', thenName: 'Protein' }), /one cycle at a time.*Hair masks/);
+  d = R.setPaused(d, 'hair-masks', true);
+  const added = add(d, { type: 'cycle', area: 'hair', name: 'Masks', uses: 2, repeatName: 'Oil', thenName: 'Protein' });
+  d = added.data;
+  const r = R.routineById(d, added.id);
+  assert.equal(r.marker, 'diamond-ring');
+  assert.deepEqual(R.products(d).filter((p) => p.routineId === added.id).map((p) => [p.name, p.rule.role]), [['Oil', 'repeat'], ['Protein', 'once']]);
+  let h = R.hairStatus(d, night(4));
+  assert.deepEqual([h.next, h.done, h.lastNight], [r.rule.repeat.id, 0, null]);
+  d = log([[4, r.rule.repeat.id], [5, r.rule.repeat.id]], d);
+  h = R.hairStatus(d, night(6));
+  assert.deepEqual([h.next, h.done, h.of], [r.rule.then.id, 2, 2]);
+  assert.throws(() => R.setPaused(d, 'hair-masks', false), /Pause or delete Masks first/);
+});
+test('the face has one every-night routine', () => {
+  const d = R.emptyData();
+  assert.throws(() => add(d, { type: 'nightly', area: 'face', name: 'Moisturizer' }), /one every-night product.*Retino-Mela/);
+  const paused = R.setPaused(d, 'serum', true);
+  const { data, id } = add(paused, { type: 'nightly', area: 'face', name: 'Moisturizer' });
+  assert.equal(suggested(data, 3), id);
+  assert.throws(() => R.setPaused(data, 'serum', false), /Moisturizer/);
+});
+test('each kind only where it works, and settings are checked', () => {
+  const d = R.emptyData();
+  const refused = [
+    [{ type: 'interval', area: 'chin', name: 'X', nights: 5 }, /only be for: face/],
+    [{ type: 'interval', area: 'hair', name: 'X', nights: 5 }, /only be for: face/],
+    [{ type: 'cycle', area: 'face', name: 'X', uses: 2, repeatName: 'A', thenName: 'B' }, /only be for: hair/],
+    [{ type: 'nightly', area: 'hair', name: 'X' }, /face or chin/],
+    [{ type: 'treatment', area: 'hair', name: 'X', days: 5 }, /face or chin/],
+    [{ type: 'interval', area: 'face', name: 'X', nights: 1 }, /from 2 to 60/],
+    [{ type: 'treatment', area: 'face', name: 'X' }, /days/],
+    [{ type: 'nightly', area: 'chin', name: '   ' }, /name/],
+    [{ type: 'nightly', area: 'neck', name: 'X' }, /face, chin or hair/],
+    [{ type: 'weekly', area: 'face', name: 'X' }, /kind of routine/],
+  ];
+  for (const [fields, reason] of refused) assert.throws(() => add(d, fields), reason, JSON.stringify(fields));
+});
+test('new routines get their own marker, and survive saving', () => {
+  let d = R.emptyData();
+  const markers = [];
+  for (const name of ['A', 'B', 'C', 'D', 'E']) {
+    const added = add(d, { type: 'treatment', area: 'chin', name, days: 5 });
+    d = added.data;
+    markers.push(R.routineById(d, added.id).marker);
+  }
+  assert.deepEqual(markers, ['square', 'square-ring', 'triangle-down', 'bar', 'bar']);
+  const s = fakeStorage();
+  R.saveData(d, s);
+  assert.deepEqual(R.loadData(s), d);
+});
+test('a deleted routine\'s marker is not given to a new one', () => {
+  let d = log([[1, 'chin-cream']], R.startTreatment(R.emptyData(), 'chin-cream', at(1, 12)));
+  d = R.deleteRoutine(d, 'chin-cream');
+  assert.equal(R.nextMarker(d, 'chin'), 'square');
+  assert.equal(R.nextMarker(R.deleteRoutine(R.emptyData(), 'chin-cream'), 'chin'), 'triangle');
+});
+
 console.log('Updates');
 test('every app file has the same version', () => {
   for (const file of ['index.html', 'style.css', 'rules.js', 'app.js', 'service-worker.js']) {

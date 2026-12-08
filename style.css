@@ -1,4 +1,4 @@
-/* routine-tracker-v8 (must match the version in rules.js) */
+/* routine-tracker-v9 (must match the version in rules.js) */
 
 /* Palette: iPhone-style dark mode. Colour only where it carries meaning:
    rose = skincare, plum = haircare. Cards are always neutral. */
@@ -183,6 +183,48 @@ button:focus-visible {
   height: 6px;
   margin: 0 1px;
   transform: rotate(45deg);
+  background: var(--hair);
+}
+
+/* Shapes for routines added in Settings. */
+.mark.square {
+  width: 7px;
+  height: 7px;
+  background: var(--skin);
+}
+
+.mark.square-ring {
+  width: 8px;
+  height: 8px;
+  border: 1.5px solid var(--skin);
+}
+
+.mark.triangle-down {
+  width: 9px;
+  height: 8px;
+  clip-path: polygon(0 0, 100% 0, 50% 100%);
+  background: var(--skin);
+}
+
+.mark.bar {
+  width: 9px;
+  height: 3px;
+  border-radius: 2px;
+  background: var(--skin);
+}
+
+.mark.diamond-ring {
+  width: 7px;
+  height: 7px;
+  margin: 0 1px;
+  transform: rotate(45deg);
+  border: 1.5px solid var(--hair);
+}
+
+.mark.bar-hair {
+  width: 9px;
+  height: 3px;
+  border-radius: 2px;
   background: var(--hair);
 }
 
@@ -698,6 +740,31 @@ button:active { opacity: 0.75; }
   outline: none;
   border-color: var(--text-secondary);
 }
+
+/* Face / Chin choice in the new routine sheet. */
+.choice {
+  display: flex;
+  gap: 8px;
+}
+
+.choice button {
+  flex: 1;
+  min-height: 46px;
+  border: 1px solid var(--divider);
+  border-radius: 14px;
+  background: none;
+  font-size: 16px;
+}
+
+.choice button[aria-pressed="true"] {
+  border-color: var(--text);
+  background: var(--card-raised);
+  font-weight: 600;
+}
+
+.field input::placeholder { color: #6E6E73; }
+
+#new-routine { margin-top: 12px; }
 
 .field small {
   display: block;

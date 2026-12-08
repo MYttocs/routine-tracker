@@ -51,6 +51,19 @@ The gear at the top opens Settings:
 - A deleted routine is removed for good. Its entries stay in History.
 - Every entry saves the name, short name, area and marker it was logged with, so editing or
   deleting a routine never changes History.
+- **New routine** asks for the kind, then the area and settings. Each kind only goes where the
+  app can follow it:
+
+  | Kind | Areas |
+  |---|---|
+  | Every night | face (one product a night) or chin (its own checkbox) |
+  | Once every N nights, alone | face; asks when it was last used, like the COSRX |
+  | Cycle | hair |
+  | Treatment | face or chin (its own checkbox, started with "I've started it") |
+
+  The face has one active every-night routine and hair one active cycle; pause or delete the
+  old one first. The short name is optional. Each new routine gets the next free marker shape
+  (one used in the log is never reused).
 - Questions wait while Settings is open and appear when you go back.
 
 ## Key rules
@@ -98,7 +111,7 @@ node tests/rules.test.js
 
 ## Releasing an update
 
-Change the version (`routine-tracker-v8`) to the next number in `index.html`, `style.css`,
+Change the version (`routine-tracker-v9`) to the next number in `index.html`, `style.css`,
 `rules.js`, `app.js` and `service-worker.js`. **Without a new version, phones keep the old
 files.** The checks fail if the versions don't match. Then push to `main`.
 

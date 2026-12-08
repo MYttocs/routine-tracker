@@ -6,7 +6,7 @@
 (function (root) {
   // Must match the version in index.html, app.js, style.css and
   // service-worker.js, so old and new files never run together.
-  const VERSION = 'routine-tracker-v8';
+  const VERSION = 'routine-tracker-v9';
 
   // A "night" runs from 4:00 am to 3:59 am the next day, so logging at
   // 3 am after a late night still counts for the evening before.
@@ -26,6 +26,20 @@
 
   const AREAS = ['face', 'chin', 'hair'];
   const RULE_TYPES = ['nightly', 'interval', 'cycle', 'treatment'];
+  // Where each rule type can be used. The face gets one product a night
+  // (nightly, or a due interval one); a chin routine and any treatment get
+  // their own checkbox; hair follows its cycle.
+  const AREAS_FOR_TYPE = {
+    nightly: ['face', 'chin'],
+    interval: ['face'],
+    cycle: ['hair'],
+    treatment: ['face', 'chin'],
+  };
+  // Marker shapes for new routines, in the order they're given out.
+  const MARKERS = {
+    skincare: ['ring', 'dot', 'triangle', 'square', 'square-ring', 'triangle-down', 'bar'],
+    haircare: ['diamond', 'diamond-ring', 'bar-hair'],
+  };
 
   // The starting routines. They're copied into the saved data the first time;
   // after that, the saved copy is the one that counts.
@@ -154,6 +168,10 @@
     if (!text(r.nick, LIMITS.nick)) return `Give it a short name (up to ${LIMITS.nick} letters).`;
     if (!AREAS.includes(r.area)) return 'Choose face, chin or hair.';
     const { rule } = r;
+    if (!RULE_TYPES.includes(rule.type)) return 'Choose a kind of routine.';
+    if (!AREAS_FOR_TYPE[rule.type].includes(r.area)) {
+      return `This kind of routine can only be for: ${AREAS_FOR_TYPE[rule.type].join(' or ')}.`;
+    }
     if (rule.type === 'interval' && !within(rule.nights, LIMITS.nights)) {
       return `The number of nights must be from ${LIMITS.nights[0]} to ${LIMITS.nights[1]}.`;
     }
@@ -195,9 +213,61 @@
     return { ...data, routines: data.routines.map((r) => (r.id === id ? routine : r)) };
   }
 
+  // Two active routines that would compete for the same spot, or null. The
+  // face has one "every night" product and hair follows one cycle.
+  function routineConflict(data, routine) {
+    if (routine.paused) return null;
+    const single = (routine.area === 'face' && routine.rule.type === 'nightly') || routine.rule.type === 'cycle';
+    if (!single) return null;
+    const other = data.routines.find((r) => r.id !== routine.id && !r.paused
+      && r.area === routine.area && r.rule.type === routine.rule.type);
+    if (!other) return null;
+    return routine.rule.type === 'cycle'
+      ? `Hair follows one cycle at a time. Pause or delete ${other.name} first.`
+      : `The face has one every-night product. Pause or delete ${other.name} first.`;
+  }
+
   function setPaused(data, id, paused) {
-    if (!routineById(data, id)) throw new Error(`Unknown routine: ${id}`);
+    const routine = routineById(data, id);
+    if (!routine) throw new Error(`Unknown routine: ${id}`);
+    const problem = routineConflict(data, { ...routine, paused });
+    if (problem) throw new Error(problem);
     return { ...data, routines: data.routines.map((r) => (r.id === id ? { ...r, paused } : r)) };
+  }
+
+  // The first marker shape that no routine or entry uses yet.
+  function nextMarker(data, area) {
+    const shapes = MARKERS[area === 'hair' ? 'haircare' : 'skincare'];
+    const used = new Set([...products(data).map((p) => p.marker), ...data.entries.map((e) => e.marker)]);
+    return shapes.find((m) => !used.has(m)) || shapes[shapes.length - 1];
+  }
+
+  // Adds a new routine. Throws, with the reason in words, if anything's wrong.
+  //   { type, area, name, nick, nights, days, uses, repeatName, thenName, now }
+  // The short name is optional: without one, the name is used in sentences.
+  // Returns { data, id }.
+  function addRoutine(data, fields) {
+    const { type, area } = fields;
+    const text = (value) => (typeof value === 'string' ? value.trim() : '');
+    if (!RULE_TYPES.includes(type)) throw new Error('Choose a kind of routine.');
+    const id = `r-${newId()}`;
+    const name = text(fields.name);
+    const routine = {
+      id, name, nick: text(fields.nick) || name, area, marker: null, paused: false, rule: { type },
+    };
+    if (type === 'interval') routine.rule.nights = fields.nights;
+    if (type === 'treatment') routine.rule.days = fields.days;
+    if (type === 'cycle') {
+      routine.nick = name.toLowerCase();
+      const item = (suffix, value) => ({ id: `${id}-${suffix}`, name: text(value), nick: text(value).toLowerCase() });
+      routine.rule.uses = fields.uses;
+      routine.rule.repeat = item('a', fields.repeatName);
+      routine.rule.then = item('b', fields.thenName);
+    }
+    const problem = routineProblem(routine) || routineConflict(data, routine);
+    if (problem) throw new Error(problem);
+    routine.marker = nextMarker(data, area);
+    return { data: { ...data, routines: [...data.routines, routine] }, id };
   }
 
   // Removes the routine. Its entries stay in History with their saved names.
@@ -530,6 +600,14 @@
     };
   }
 
+  // Whether a checkbox routine applies that night: a treatment while it was
+  // running, an every-night one always.
+  function coversNight(data, productId, night) {
+    const product = productById(data, productId);
+    if (!product) return false;
+    return product.rule.type === 'treatment' ? treatmentCovers(data, productId, night) : true;
+  }
+
   // Whether the treatment was running that night (for past days too).
   function treatmentCovers(data, productId, night) {
     const t = data.treatments[productId];
@@ -579,7 +657,8 @@
       .find((p) => p.rule.type === 'cycle' && p.rule.role === 'repeat');
     if (!repeat) return null;
     const { uses, partner } = repeat.rule;
-    const hair = sorted(data.entries).filter((e) => e.routine === 'hair' && e.kind === 'used');
+    const hair = sorted(data.entries).filter((e) => e.routine === 'hair' && e.kind === 'used'
+      && (e.productId === repeat.id || e.productId === partner));
     let count = 0;
     for (const e of hair) count = e.productId === partner ? 0 : count + 1;
     const last = hair.length ? hair[hair.length - 1] : null;
@@ -774,7 +853,8 @@
   const Rules = {
     VERSION, STORAGE_KEY, V4_STORAGE_KEY, V3_STORAGE_KEY, V2_STORAGE_KEY, V1_STORAGE_KEY, emptyData,
     products, productById, routineOf, productsIn,
-    LIMITS, routineById, routineProblem, editRoutine, setPaused, deleteRoutine,
+    LIMITS, AREAS_FOR_TYPE, routineById, routineProblem, routineConflict, editRoutine, setPaused,
+    deleteRoutine, addRoutine, nextMarker, coversNight,
     nightOf, addDays, nightsBetween, isEvening, parseNight, dateStr,
     entriesForNight, skinEntryFor, treatmentEntryFor, addEntry, removeEntry,
     latestStartDate, setStart, startFor, removeStart, addAnswer, removeAnswer, answersForNight,

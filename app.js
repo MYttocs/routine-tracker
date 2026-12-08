@@ -1,6 +1,6 @@
 // Home screen: date strip, Track, History and the sheets.
 // Rules and storage live in rules.js.
-const APP_VERSION = 'routine-tracker-v8';
+const APP_VERSION = 'routine-tracker-v9';
 const R = window.Rules;
 
 const state = {
@@ -138,7 +138,8 @@ function renderLegend() {
     // A treatment joins the legend once it's started.
     if (p.rule.type === 'treatment' && !state.data.treatments[p.id]) continue;
     if (!labels.has(p.marker)) {
-      labels.set(p.marker, p.category === 'haircare' ? 'Hair mask' : capitalized(p.nick));
+      const nick = p.category === 'haircare' ? R.routineById(state.data, p.routineId).nick : p.nick;
+      labels.set(p.marker, capitalized(nick));
     }
   }
   document.getElementById('legend').replaceChildren(
@@ -272,6 +273,7 @@ function openFaceSheet() {
 }
 
 function treatmentRow(product, night) {
+  if (product.rule.type !== 'treatment') return row(treatmentCheckbox(product, night));
   const t = R.treatmentStatus(state.data, product.id, night);
   if (t.state === 'finished') return null;
 
@@ -312,8 +314,12 @@ function treatmentDay(t) {
 // Saved as soon as it's tapped, separately from the face product. Tapping
 // again removes it.
 function treatmentCheckbox(product, night) {
-  const t = R.treatmentStatus(state.data, product.id, night);
-  const input = el('input', { type: 'checkbox', checked: t.done });
+  const treatment = product.rule.type === 'treatment';
+  const done = Boolean(R.treatmentEntryFor(state.data, product.id, night));
+  const label = treatment
+    ? `${product.name} · ${treatmentDay(R.treatmentStatus(state.data, product.id, night))}`
+    : product.name;
+  const input = el('input', { type: 'checkbox', checked: done });
   input.addEventListener('change', () => {
     const entry = R.treatmentEntryFor(state.data, product.id, night);
     if (input.checked && !entry) {
@@ -322,9 +328,9 @@ function treatmentCheckbox(product, night) {
       setData(R.removeEntry(state.data, entry.id));
     }
   });
-  return el('label', { className: `check${t.done ? ' done' : ''}` }, [
+  return el('label', { className: `check${done ? ' done' : ''}` }, [
     input,
-    el('span', { textContent: `${product.name} · ${treatmentDay(t)}` }),
+    el('span', { textContent: label }),
   ]);
 }
 
@@ -642,9 +648,9 @@ function showAsk(productId, nights) {
 // "Face (not the chin)" while a treatment with its own spot is running.
 function faceNote(night) {
   const areas = R.productsIn(state.data, 'treatment')
-    .filter((p) => p.area !== 'face' && R.treatmentCovers(state.data, p.id, night))
+    .filter((p) => p.area !== 'face' && R.coversNight(state.data, p.id, night))
     .map((p) => p.area);
-  return areas.length ? `Face (not the ${areas.join(' or ')})` : '';
+  return areas.length ? `Face (not the ${[...new Set(areas)].join(' or ')})` : '';
 }
 
 function intervalProducts() {
@@ -786,7 +792,7 @@ function showAddForgot(night) {
     buttons.push({ text: 'Skincare', onClick: () => showForgotSkin(night) });
   }
   for (const p of R.productsIn(state.data, 'treatment')) {
-    if (R.treatmentCovers(state.data, p.id, night) && !R.treatmentEntryFor(state.data, p.id, night)) {
+    if (R.coversNight(state.data, p.id, night) && !R.treatmentEntryFor(state.data, p.id, night)) {
       buttons.push({
         text: p.name,
         onClick: () => logAndClose({ kind: 'used', productId: p.id, night, addedLater: true }),
@@ -891,8 +897,13 @@ function renderSettings() {
     el('p', { className: 'meta', textContent: routine.paused ? 'Paused · not shown in Track' : ruleText(routine) }),
     el('div', { className: 'card-actions inline' }, [
       actionButton('Edit', () => showEditRoutine(routine.id)),
-      actionButton(routine.paused ? 'Resume' : 'Pause',
-        () => setData(R.setPaused(state.data, routine.id, !routine.paused))),
+      actionButton(routine.paused ? 'Resume' : 'Pause', () => {
+        try {
+          setData(R.setPaused(state.data, routine.id, !routine.paused));
+        } catch (err) {
+          showNotice(routine.name, err.message);
+        }
+      }),
       actionButton('Delete', () => showDeleteRoutine(routine.id), 'danger'),
     ]),
   ]));
@@ -900,9 +911,9 @@ function renderSettings() {
   document.getElementById('routine-cards').replaceChildren(...cards);
 }
 
-// A labelled text or number field for the edit sheet.
-function field(label, value, { number = false, help = '', max } = {}) {
-  const input = el('input', { value: value == null ? '' : String(value) });
+// A labelled text or number field for the edit and new routine sheets.
+function field(label, value, { number = false, help = '', max, placeholder = '' } = {}) {
+  const input = el('input', { value: value == null ? '' : String(value), placeholder });
   if (number) {
     input.type = 'text';
     input.inputMode = 'numeric';
@@ -962,6 +973,123 @@ function showEditRoutine(id) {
     buttons: [
       { text: 'Save', style: 'primary', onClick: save },
       { text: 'Cancel', style: 'quiet', onClick: closeSheet },
+    ],
+  });
+}
+
+function showNotice(label, text) {
+  showSheet({
+    label, title: text,
+    buttons: [{ text: 'OK', style: 'quiet', onClick: closeSheet }],
+  });
+}
+
+// ---------- New routine ----------
+
+const NEW_TYPES = [
+  { type: 'nightly', text: 'Every night' },
+  { type: 'interval', text: 'Once every N nights, alone' },
+  { type: 'cycle', text: 'A cycle: X of one, then 1 of another' },
+  { type: 'treatment', text: 'A treatment of N days' },
+];
+
+function showNewRoutine() {
+  showSheet({
+    label: 'New routine',
+    title: 'What kind of routine?',
+    sub: 'Every night and treatments are for the face or the chin. Once every N nights is for the face, and a cycle is for hair.',
+    buttons: [
+      ...NEW_TYPES.map(({ type, text }) => ({ text, onClick: () => showNewRoutineForm(type) })),
+      { text: 'Cancel', style: 'quiet', onClick: closeSheet },
+    ],
+  });
+}
+
+// Face / Chin buttons. Read the choice from `value`.
+function areaChoice(areas, onChange) {
+  const choice = { value: areas[0] };
+  const buttons = areas.map((area) => {
+    const btn = actionButton(AREA_NAMES[area], () => {
+      choice.value = area;
+      buttons.forEach((b, i) => b.setAttribute('aria-pressed', String(areas[i] === area)));
+      onChange(area);
+    });
+    btn.setAttribute('aria-pressed', String(area === choice.value));
+    return btn;
+  });
+  choice.node = el('div', { className: 'field' }, [
+    el('span', { textContent: 'Where' }),
+    el('div', { className: 'choice', role: 'group' }, buttons),
+  ]);
+  return choice;
+}
+
+const NEW_HINTS = {
+  nightly: {
+    face: 'The face gets one product a night. A due "once every N nights" routine replaces it.',
+    chin: 'It gets its own checkbox on the Skincare card, separate from the face.',
+  },
+  interval: { face: 'It replaces the every-night product on its night. After you add it, the app asks when you last used it.' },
+  cycle: { hair: 'Track suggests the next one, like the hair masks now.' },
+  treatment: {
+    face: 'It gets its own checkbox. You start it with "I\'ve started it", and day 1 is that day.',
+    chin: 'It gets its own checkbox. You start it with "I\'ve started it", and day 1 is that day.',
+  },
+};
+
+function showNewRoutineForm(type) {
+  const L = R.LIMITS;
+  const areas = R.AREAS_FOR_TYPE[type];
+  const fields = {};
+  let area = areas[0];
+  const parts = [];
+
+  if (areas.length > 1) {
+    const choice = areaChoice(areas, (picked) => {
+      area = picked;
+      sheetEl.querySelector('.sheet').dataset.tone = AREA_TONES[area];
+      document.getElementById('sheet-sub').textContent = NEW_HINTS[type][area];
+      document.getElementById('sheet-label').textContent = `New · ${AREA_NAMES[area]}`;
+    });
+    parts.push(choice.node);
+  }
+  if (type === 'cycle') {
+    fields.name = field('Name', '', { max: L.name, placeholder: 'Hair masks' });
+    fields.repeatName = field('Product used in a row', '', { max: L.name, placeholder: 'Moisture mask' });
+    fields.uses = field('How many in a row', '', { number: true, placeholder: '3', help: `From ${L.uses[0]} to ${L.uses[1]}` });
+    fields.thenName = field('Then 1 of', '', { max: L.name, placeholder: 'Protein mask' });
+  } else {
+    fields.name = field('Name', '', { max: L.name });
+    fields.nick = field('Short name (optional)', '', { max: L.nick, help: 'Used in sentences, like "Last COSRX: 3 nights ago". Without one, the name is used.' });
+    if (type === 'interval') {
+      fields.nights = field('Once every … nights', '', { number: true, placeholder: '7', help: `From ${L.nights[0]} to ${L.nights[1]}` });
+    }
+    if (type === 'treatment') {
+      fields.days = field('Length in days', '', { number: true, placeholder: '30', help: `From ${L.days[0]} to ${L.days[1]}` });
+    }
+  }
+  parts.push(...Object.values(fields).map((f) => f.node));
+
+  const save = () => {
+    const values = Object.fromEntries(Object.entries(fields).map(([key, f]) => [key, f.read()]));
+    try {
+      const { data } = R.addRoutine(state.data, { type, area, ...values });
+      closeSheet();
+      setData(data);
+    } catch (err) {
+      document.getElementById('sheet-hint').textContent = err.message;
+    }
+  };
+
+  showSheet({
+    tone: AREA_TONES[area],
+    label: `New · ${AREA_NAMES[area]}`,
+    title: NEW_TYPES.find((t) => t.type === type).text,
+    sub: NEW_HINTS[type][area],
+    extra: parts,
+    buttons: [
+      { text: 'Add routine', style: 'primary', onClick: save },
+      { text: 'Back', style: 'quiet', onClick: showNewRoutine },
     ],
   });
 }
@@ -1071,6 +1199,7 @@ function startApp() {
     checkOpeningSheet();
   });
   document.getElementById('export-log').addEventListener('click', exportLog);
+  document.getElementById('new-routine').addEventListener('click', showNewRoutine);
 
   // Coming back to the app counts as opening it: move "today" forward if it's
   // past 4 am, and show the right sheet. A sheet left open from another day is
