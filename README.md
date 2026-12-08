@@ -29,10 +29,21 @@ The routines are saved data, not code. Each routine has a permanent `id`, a name
 | `cycle`: X of one product, then 1 of another | Hair masks: 3 moisture, then 1 repair |
 | `treatment`: N days, started manually | Chin cream, 30 days |
 
-Face routines share one product a night: a due `interval` routine replaces the nightly one. A
-chin routine has its own checkbox, independent of the face. Face and chin share the Skincare
-card. A cycle is one routine that holds both of its products; every other routine is one
-product.
+Any rule type works in any area, and areas never affect each other. In each area:
+
+- **Every night**: if it's the area's only one, it's tonight's product for that area, logged
+  on tonight's sheet (Used it / Skipped / Used something else). With two or more in the same
+  area, each gets its own checkbox.
+- **Once every N nights, alone**: shares tonight's sheet with the area's every-night product
+  and replaces it on its night. When the area's every-night routines are checkboxes, they step
+  aside that night (unless already ticked). Its questions only look at its own area.
+- **Cycle**: a "Next:" row with + to log it, whenever it's used. Several can run at once.
+- **Treatment**: its own checkbox, with the day count.
+
+Entries record how they were logged: `slot` (tonight's sheet for an area, one per area each
+night), `check` (a checkbox, one per product each night) or `cycle`. Face and chin share the
+Skincare card, hair has the Haircare card. A cycle is one routine that holds both of its
+products; every other routine is one product.
 
 `DEFAULT_ROUTINES` in `rules.js` is only the starting set. It's copied into the phone's saved
 data the first time, and the saved copy is used from then on. Never change an `id`: entries,
@@ -51,19 +62,10 @@ The gear at the top opens Settings:
 - A deleted routine is removed for good. Its entries stay in History.
 - Every entry saves the name, short name, area and marker it was logged with, so editing or
   deleting a routine never changes History.
-- **New routine** asks for the kind, then the area and settings. Each kind only goes where the
-  app can follow it:
-
-  | Kind | Areas |
-  |---|---|
-  | Every night | face (one product a night) or chin (its own checkbox) |
-  | Once every N nights, alone | face; asks when it was last used, like the COSRX |
-  | Cycle | hair |
-  | Treatment | face or chin (its own checkbox, started with "I've started it") |
-
-  The face has one active every-night routine and hair one active cycle; pause or delete the
-  old one first. The short name is optional. Each new routine gets the next free marker shape
-  (one used in the log is never reused).
+- **New routine** asks for the kind, then the area (face, chin or hair) and settings. A new
+  "once every N nights" routine asks when it was last used, like the COSRX. The short name is
+  optional. Each new routine gets the next free marker shape (one used in the log is never
+  reused).
 - Questions wait while Settings is open and appear when you go back.
 
 ## Key rules
@@ -98,8 +100,9 @@ The gear at the top opens Settings:
 
 ## Saved data
 
-Data is saved in the browser under `routineTracker.v5`. Logs from older versions are converted
-once, and the originals (`routineTracker.v4`, `routineTracker.v3`, `routineTracker.v2` and
+Data is saved in the browser under `routineTracker.v6`. Logs from older versions are converted
+once, and the originals (`routineTracker.v5`, `routineTracker.v4`, `routineTracker.v3`,
+`routineTracker.v2` and
 `routineTracker.skincare.log`) are kept as backups. If the saved data can't be read, the app
 stops and shows a message instead of starting empty.
 
@@ -111,7 +114,7 @@ node tests/rules.test.js
 
 ## Releasing an update
 
-Change the version (`routine-tracker-v9`) to the next number in `index.html`, `style.css`,
+Change the version (`routine-tracker-v10`) to the next number in `index.html`, `style.css`,
 `rules.js`, `app.js` and `service-worker.js`. **Without a new version, phones keep the old
 files.** The checks fail if the versions don't match. Then push to `main`.
 

@@ -1,4 +1,4 @@
-/* routine-tracker-v9 (must match the version in rules.js) */
+/* routine-tracker-v10 (must match the version in rules.js) */
 
 /* Palette: iPhone-style dark mode. Colour only where it carries meaning:
    rose = skincare, plum = haircare. Cards are always neutral. */
@@ -221,6 +221,26 @@ button:focus-visible {
   border: 1.5px solid var(--hair);
 }
 
+.mark.square-hair {
+  width: 7px;
+  height: 7px;
+  background: var(--hair);
+}
+
+.mark.dot-hair {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--hair);
+}
+
+.mark.ring-hair {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  border: 1.5px solid var(--hair);
+}
+
 .mark.bar-hair {
   width: 9px;
   height: 3px;
@@ -330,7 +350,8 @@ button:focus-visible {
   margin-top: 6px;
 }
 
-.card .meta .progress { color: var(--hair); }
+.card .meta .progress, .card.hair .progress { color: var(--hair); }
+.card.skin .progress { color: var(--skin); }
 
 .card-actions {
   display: flex;

@@ -1,6 +1,6 @@
 // Home screen: date strip, Track, History and the sheets.
 // Rules and storage live in rules.js.
-const APP_VERSION = 'routine-tracker-v9';
+const APP_VERSION = 'routine-tracker-v10';
 const R = window.Rules;
 
 const state = {
@@ -110,7 +110,7 @@ function entryText(entry) {
 
 // ---------- Date strip ----------
 
-const ROUTINE_ORDER = ['skin', 'treatment', 'hair'];
+const ROUTINE_ORDER = ['slot', 'check', 'cycle'];
 
 function byRoutine(a, b) {
   return ROUTINE_ORDER.indexOf(a.routine) - ROUTINE_ORDER.indexOf(b.routine);
@@ -138,7 +138,8 @@ function renderLegend() {
     // A treatment joins the legend once it's started.
     if (p.rule.type === 'treatment' && !state.data.treatments[p.id]) continue;
     if (!labels.has(p.marker)) {
-      const nick = p.category === 'haircare' ? R.routineById(state.data, p.routineId).nick : p.nick;
+      // A cycle's two products share one marker, named after the cycle.
+      const nick = p.rule.type === 'cycle' ? R.routineById(state.data, p.routineId).nick : p.nick;
       labels.set(p.marker, capitalized(nick));
     }
   }
@@ -201,11 +202,17 @@ function renderWeek(start, now) {
 
 // ---------- Track ----------
 
-// Track is only for today: one Skincare card (chin cream and face) and the
-// hair mask.
+// Track is only for today: a Skincare card (face and chin) and a Haircare
+// card. In each, checkboxes come first, then each area's product for tonight,
+// then cycles.
+const CARDS = [
+  { tone: 'skin', heading: 'Skincare', areas: ['face', 'chin'] },
+  { tone: 'hair', heading: 'Haircare', areas: ['hair'] },
+];
+
 function renderTrack() {
   const night = selectedNight();
-  const cards = night === today() ? [skincareCard(night), hairCard(night)] : [];
+  const cards = night === today() ? CARDS.map((card) => trackCard(card, night)) : [];
   const shown = cards.filter(Boolean);
   document.getElementById('track').hidden = !shown.length;
   document.getElementById('track-cards').replaceChildren(...shown);
@@ -228,52 +235,60 @@ function row(main, side = null, below = null) {
 function rowText(title, meta = '') {
   return el('div', { className: 'row-text' }, [
     el('p', { className: 'row-title', textContent: title }),
-    meta ? el('p', { className: 'row-meta', textContent: meta }) : null,
+    meta ? el('p', { className: 'row-meta' }, meta) : null,
   ]);
 }
 
-function skincareCard(night) {
+function trackCard({ tone, heading, areas }, night) {
+  const data = state.data;
+  const checks = R.productsIn(data, 'check').filter((p) => areas.includes(p.area))
+    // On the night a "once every N nights" product is used alone, the area's
+    // every-night checkboxes step aside (unless already ticked).
+    .filter((p) => p.rule.type !== 'nightly' || !R.aloneTonight(data, p.area, night)
+      || R.checkEntryFor(data, p.id, night));
   const rows = [
-    ...R.productsIn(state.data, 'treatment').map((p) => treatmentRow(p, night)),
-    faceRow(night),
+    ...checks.map((p) => checkRow(p, night)),
+    ...areas.map((area) => slotRow(area, night)),
+    ...R.cyclesIn(data).filter((r) => areas.includes(r.area)).map((r) => cycleRow(r, night)),
   ].filter(Boolean);
   if (!rows.length) return null;
-  return el('article', { className: 'card skin' }, [
-    el('div', { className: 'card-head' }, el('h3', { textContent: 'Skincare' })),
+  return el('article', { className: `card ${tone}` }, [
+    el('div', { className: 'card-head' }, el('h3', { textContent: heading })),
     ...rows,
   ]);
 }
 
-// Tonight's face product. Logging goes through the sheet, so the COSRX
-// questions and warning still apply.
-function faceRow(night) {
-  const entry = R.skinEntryFor(state.data, night);
+// Tonight's product for an area. Logging goes through the sheet, so the
+// questions and the early warning still apply.
+function slotRow(area, night) {
+  const entry = R.slotEntryFor(state.data, area, night);
   if (entry) {
     return row(
-      rowText(`Face · ${entryName(entry)}`),
+      rowText(`${AREA_NAMES[area]} · ${entryName(entry)}`),
       el('span', { className: 'row-done', textContent: `✓ ${timeOf(entry)}` }),
     );
   }
-  const product = R.skinSuggestion(state.data, night);
+  const product = R.slotSuggestion(state.data, area, night);
   if (!product) return null;
-  const context = intervalProducts().map((p) => lastUsedText(p, night)).join(' · ');
+  const context = R.intervalsIn(state.data, area).map((p) => lastUsedText(p, night)).join(' · ');
   const evening = R.isEvening(new Date());
+  const meta = [context, evening ? '' : 'Log it from 7 pm'].filter(Boolean).join(' · ');
   return row(
-    rowText(`Face · ${product.name}`, evening ? context : `${context} · Log it from 7 pm`),
-    evening ? actionButton('Log', openFaceSheet, 'row-button') : null,
+    rowText(`${AREA_NAMES[area]} · ${product.name}`, meta),
+    evening ? actionButton('Log', () => openSlotSheet(area), 'row-button') : null,
   );
 }
 
-// Asks any needed question first, then shows tonight's sheet.
-function openFaceSheet() {
-  const next = R.openingSheet(state.data, new Date());
+// Asks any needed question first, then shows tonight's sheet for the area.
+function openSlotSheet(area) {
+  const next = R.openingSheet(state.data, new Date(), area);
   if (next && next.kind === 'start') showStart(next.productId);
   else if (next && next.kind === 'ask') showAsk(next.productId, next.nights);
-  else showTonight();
+  else showTonight(area);
 }
 
-function treatmentRow(product, night) {
-  if (product.rule.type !== 'treatment') return row(treatmentCheckbox(product, night));
+function checkRow(product, night) {
+  if (product.rule.type !== 'treatment') return row(checkbox(product, night));
   const t = R.treatmentStatus(state.data, product.id, night);
   if (t.state === 'finished') return null;
 
@@ -300,7 +315,7 @@ function treatmentRow(product, night) {
     ? actionButton('Undo start', () => setData(R.undoStartTreatment(state.data, product.id)), 'undo')
     : null;
 
-  return row(treatmentCheckbox(product, night), undo, [
+  return row(checkbox(product, night), undo, [
     t.checkIn ? el('p', { className: 'row-note', textContent: `Day ${t.days} · Time for your dermatologist check-in` }) : null,
     actions.length ? el('div', { className: 'card-actions' }, actions) : null,
   ]);
@@ -311,17 +326,17 @@ function treatmentDay(t) {
   return t.day > t.days ? `Day ${t.day}` : `Day ${t.day} of ${t.days}`;
 }
 
-// Saved as soon as it's tapped, separately from the face product. Tapping
+// Saved as soon as it's tapped, separately from everything else. Tapping
 // again removes it.
-function treatmentCheckbox(product, night) {
+function checkbox(product, night) {
   const treatment = product.rule.type === 'treatment';
-  const done = Boolean(R.treatmentEntryFor(state.data, product.id, night));
+  const done = Boolean(R.checkEntryFor(state.data, product.id, night));
   const label = treatment
     ? `${product.name} · ${treatmentDay(R.treatmentStatus(state.data, product.id, night))}`
     : product.name;
   const input = el('input', { type: 'checkbox', checked: done });
   input.addEventListener('change', () => {
-    const entry = R.treatmentEntryFor(state.data, product.id, night);
+    const entry = R.checkEntryFor(state.data, product.id, night);
     if (input.checked && !entry) {
       setData(R.addEntry(state.data, { kind: 'used', productId: product.id, night, now: new Date() }));
     } else if (!input.checked && entry) {
@@ -336,7 +351,7 @@ function treatmentCheckbox(product, night) {
 
 function showFinishTreatment(product) {
   showSheet({
-    tone: 'skin', label: product.name,
+    tone: AREA_TONES[product.area], label: product.name,
     title: 'Is the treatment finished?',
     sub: 'This removes the checkbox. Your history stays.',
     buttons: [
@@ -353,25 +368,20 @@ function showFinishTreatment(product) {
   });
 }
 
-function hairCard(night) {
-  const hair = R.hairStatus(state.data, night);
-  if (!hair || hair.doneOn) return null;
-
-  // Progress in plum; "last one Oct 30" stays secondary grey.
-  const meta = hair.lastNight
-    ? [el('span', { className: 'progress', textContent: `${hair.done} of ${hair.of} done` }),
-      ` · last one ${dayLabel(hair.lastNight)}`]
-    : [el('span', { className: 'progress', textContent: 'No masks logged yet' })];
-
+// "Next: Yellow Reparative Mask", with the progress and a + to log it. Hidden
+// once something from the cycle is logged today.
+function cycleRow(routine, night) {
+  const cycle = R.cycleStatus(state.data, routine.id, night);
+  if (cycle.doneOn) return null;
+  // Progress in the card's colour; "last one Oct 30" stays secondary grey.
+  const meta = cycle.lastNight
+    ? [el('span', { className: 'progress', textContent: `${cycle.done} of ${cycle.of} done` }),
+      ` · last one ${dayLabel(cycle.lastNight)}`]
+    : [el('span', { className: 'progress', textContent: 'Nothing logged yet' })];
   const add = el('button', { className: 'add', type: 'button', textContent: '+' });
-  add.setAttribute('aria-label', 'Log a hair mask');
-  add.addEventListener('click', () => showHair(night));
-
-  return el('article', { className: 'card hair' }, [
-    el('div', { className: 'card-head' }, [el('h3', { textContent: 'Haircare' }), add]),
-    el('p', { textContent: `Next: ${R.productById(state.data, hair.next).name}` }),
-    el('p', { className: 'meta' }, meta),
-  ]);
+  add.setAttribute('aria-label', `Log ${routine.name}`);
+  add.addEventListener('click', () => showCycle(routine.id, night));
+  return row(rowText(`Next: ${R.productById(state.data, cycle.next).name}`, meta), add);
 }
 
 // ---------- History ----------
@@ -388,7 +398,7 @@ function entryName(entry) {
 }
 
 function entryArea(entry) {
-  return entry.area === 'chin' ? 'Chin' : 'Face';
+  return AREA_NAMES[entry.area] || 'Face';
 }
 
 function historyCard({ tone, heading, time, text, undo }) {
@@ -412,8 +422,8 @@ function renderHistory() {
   const entries = R.entriesForNight(state.data, night).sort(byRoutine);
   const cards = [];
 
-  // Chin and face share one Skincare card, one row each.
-  const skin = entries.filter((e) => e.routine !== 'hair');
+  // Face and chin share one Skincare card, one row each.
+  const skin = entries.filter((e) => e.area !== 'hair');
   if (skin.length) {
     cards.push(el('article', { className: 'card skin' }, [
       el('div', { className: 'card-head' }, el('h3', { textContent: 'Skincare' })),
@@ -427,7 +437,7 @@ function renderHistory() {
     ]));
   }
 
-  for (const entry of entries.filter((e) => e.routine === 'hair')) {
+  for (const entry of entries.filter((e) => e.area === 'hair')) {
     cards.push(historyCard({
       tone: 'hair', heading: 'Haircare',
       time: timeOf(entry),
@@ -446,7 +456,7 @@ function renderHistory() {
     const product = R.productById(state.data, answer.productId);
     if (!product) continue;
     cards.push(historyCard({
-      tone: 'skin', heading: 'Your answer',
+      tone: AREA_TONES[product.area], heading: 'Your answer',
       text: answer.kind === 'no' ? `Didn't use the ${product.nick}` : `Might have used the ${product.nick}`,
       undo: undoAnswer(() => R.removeAnswer(state.data, answer.id)),
     }));
@@ -462,7 +472,7 @@ function renderHistory() {
       'long-ago': 'more than a week ago / never',
     };
     cards.push(historyCard({
-      tone: 'skin', heading: 'Your answer',
+      tone: AREA_TONES[product.area], heading: 'Your answer',
       text: `Last ${product.nick}: ${when[start.kind]}`,
       undo: undoAnswer(() => R.removeStart(state.data, productId)),
     }));
@@ -604,7 +614,7 @@ function showStart(productId) {
   );
 
   showSheet({
-    tone: 'skin', label: 'Skincare',
+    tone: AREA_TONES[product.area], label: product.area === 'hair' ? 'Haircare' : 'Skincare',
     title: `When did you last use the ${product.nick}?`,
     extra: picker.elements,
     buttons: [
@@ -631,7 +641,7 @@ function showAsk(productId, nights) {
     R.addAnswer(state.data, { productId, nights, kind, now: new Date() })
   );
   showSheet({
-    tone: 'skin', label: nights.length === 1 ? 'Last night' : `Last ${nights.length} nights`,
+    tone: AREA_TONES[product.area], label: nights.length === 1 ? 'Last night' : `Last ${nights.length} nights`,
     title: nights.length === 1
       ? `Did you use the ${product.nick} last night?`
       : `Did you use the ${product.nick} in the last ${nights.length} nights?`,
@@ -643,18 +653,18 @@ function showAsk(productId, nights) {
   });
 }
 
-// ---------- Skincare: tonight ----------
+// ---------- Tonight, for one area ----------
 
-// "Face (not the chin)" while a treatment with its own spot is running.
-function faceNote(night) {
-  const areas = R.productsIn(state.data, 'treatment')
-    .filter((p) => p.area !== 'face' && R.coversNight(state.data, p.id, night))
-    .map((p) => p.area);
-  return areas.length ? `Face (not the ${[...new Set(areas)].join(' or ')})` : '';
+// "Face (not the chin)" while the chin has its own routine tonight.
+function faceNote(area, night) {
+  if (area !== 'face') return '';
+  const chin = R.products(state.data).some((p) => !p.paused && p.area === 'chin' && R.coversNight(state.data, p.id, night));
+  return chin ? 'Face (not the chin)' : '';
 }
 
-function intervalProducts() {
-  return R.productsIn(state.data, 'skin').filter((p) => p.rule.type === 'interval');
+// The sheet's small label: "Tonight", or "Tonight · Chin" outside the face.
+function tonightLabel(area) {
+  return area === 'face' ? 'Tonight' : `Tonight · ${AREA_NAMES[area]}`;
 }
 
 // "Last COSRX: 4 nights ago"
@@ -677,58 +687,68 @@ function waitingText(product, night) {
   return `${reason}, so the ${product.nick} is waiting ${count(product.rule.nights, 'night')} to be safe.`;
 }
 
-function showTonight() {
+// Every-night products in the area (on the sheet or as checkboxes), for
+// "Use it alone, without the serum tonight."
+function nightlyIn(area) {
+  return R.products(state.data).filter((p) => !p.paused && p.area === area && p.rule.type === 'nightly');
+}
+
+function showTonight(area) {
   const night = today();
-  const product = R.skinSuggestion(state.data, night);
+  const product = R.slotSuggestion(state.data, area, night);
   if (!product) return;
   const alone = product.rule.type === 'interval';
-  const others = R.productsIn(state.data, 'skin').filter((p) => p.id !== product.id).map((p) => p.nick).join(' or ');
+  const others = alone
+    ? [...nightlyIn(area), ...R.intervalsIn(state.data, area)].filter((p) => p.id !== product.id).map((p) => p.nick).join(' or ')
+    : '';
+  const intervals = R.intervalsIn(state.data, area);
+  const choices = R.productsIn(state.data, 'slot', area).filter((p) => p.id !== product.id);
 
   showSheet({
-    tone: 'skin', label: 'Tonight',
+    tone: AREA_TONES[area], label: tonightLabel(area),
     title: product.name,
-    note: faceNote(night),
-    context: intervalProducts().map((p) => lastUsedText(p, night)).join(' · '),
+    note: faceNote(area, night),
+    context: intervals.map((p) => lastUsedText(p, night)).join(' · '),
     sub: alone
-      ? `Use it alone, without the ${others} tonight.`
-      : intervalProducts().map((p) => waitingText(p, night)).filter(Boolean).join(' '),
+      ? (others ? `Use it alone, without the ${others} tonight.` : '')
+      : intervals.map((p) => waitingText(p, night)).filter(Boolean).join(' '),
     buttons: [
-      { text: 'Used it', style: 'primary', onClick: () => logTonight(night, product) },
-      { text: 'Skipped / rest night', onClick: () => logAndClose({ kind: 'skipped', night }) },
-      { text: 'Used something else', onClick: () => showOtherSkin(night, product) },
-    ],
+      { text: 'Used it', style: 'primary', onClick: () => logTonight(area, night, product) },
+      { text: 'Skipped / rest night', onClick: () => logAndClose({ kind: 'skipped', area, night }) },
+      choices.length ? { text: 'Used something else', onClick: () => showOtherTonight(area, night, product) } : null,
+    ].filter(Boolean),
   });
 }
 
-function showOtherSkin(night, suggested) {
+function showOtherTonight(area, night, suggested) {
   showSheet({
-    tone: 'skin', label: 'Tonight',
+    tone: AREA_TONES[area], label: tonightLabel(area),
     title: 'Used something else',
-    note: faceNote(night),
+    note: faceNote(area, night),
     hint: 'Which one did you actually use?',
     buttons: [
-      ...R.productsIn(state.data, 'skin')
+      ...R.productsIn(state.data, 'slot', area)
         .filter((p) => p.id !== suggested.id)
-        .map((p) => ({ text: p.name, onClick: () => logTonight(night, p) })),
-      { text: 'Back', style: 'quiet', onClick: showTonight },
+        .map((p) => ({ text: p.name, onClick: () => logTonight(area, night, p) })),
+      { text: 'Back', style: 'quiet', onClick: () => showTonight(area) },
     ],
   });
 }
 
 // Logs tonight's product, or warns first if it's too early for it.
-function logTonight(night, product) {
+function logTonight(area, night, product) {
   const log = (p) => () => logAndClose({ kind: 'used', productId: p.id, night });
   const early = product.rule.type === 'interval' ? earlyWarning(product, night) : null;
   if (!early) {
     log(product)();
     return;
   }
-  const instead = R.skinSuggestion(state.data, night);
+  const instead = R.slotSuggestion(state.data, area, night);
   const other = instead && instead.id !== product.id;
   showSheet({
-    tone: 'skin', label: 'Heads up',
+    tone: AREA_TONES[area], label: 'Heads up',
     title: early,
-    note: faceNote(night),
+    note: faceNote(area, night),
     sub: `Wait at least ${count(product.rule.nights, 'night')} between uses.`,
     buttons: [
       other ? { text: `Use the ${instead.nick} instead`, style: 'primary', onClick: log(instead) } : null,
@@ -751,31 +771,34 @@ function earlyWarning(product, night) {
   return `You might have used the ${product.nick} recently`;
 }
 
-// ---------- Hair flow ----------
+// ---------- Cycles ----------
 
-// Logging a hair mask from the Track card.
-function showHair(night) {
-  const hair = R.hairStatus(state.data, night);
+// Logging the next product of a cycle from its Track row.
+function showCycle(routineId, night) {
+  const routine = R.routineById(state.data, routineId);
+  const cycle = R.cycleStatus(state.data, routineId, night);
   const log = (productId) => () => logAndClose({ kind: 'used', productId, night });
-  const progress = hair.lastNight
-    ? `${hair.done} of ${hair.of} done · last one ${dayLabel(hair.lastNight)}`
-    : 'No masks logged yet';
+  const progress = cycle.lastNight
+    ? `${cycle.done} of ${cycle.of} done · last one ${dayLabel(cycle.lastNight)}`
+    : 'Nothing logged yet';
+  const label = capitalized(routine.nick);
+  const tone = AREA_TONES[routine.area];
 
   showSheet({
-    tone: 'hair', label: 'Hair mask',
-    title: R.productById(state.data, hair.next).name,
+    tone, label,
+    title: R.productById(state.data, cycle.next).name,
     sub: progress,
     buttons: [
-      { text: 'Used it', style: 'primary', onClick: log(hair.next) },
+      { text: 'Used it', style: 'primary', onClick: log(cycle.next) },
       {
         text: 'Used something else',
         onClick: () => showSheet({
-          tone: 'hair', label: 'Hair mask',
+          tone, label,
           title: 'Used something else',
           hint: 'Which one did you actually use?',
           buttons: [
-            { text: R.productById(state.data, hair.other).name, onClick: log(hair.other) },
-            { text: 'Back', style: 'quiet', onClick: () => showHair(night) },
+            { text: R.productById(state.data, cycle.other).name, onClick: log(cycle.other) },
+            { text: 'Back', style: 'quiet', onClick: () => showCycle(routineId, night) },
           ],
         }),
       },
@@ -787,44 +810,46 @@ function showHair(night) {
 
 function showAddForgot(night) {
   const buttons = [];
-  // One face entry per night: undo the existing one to change it.
-  if (!R.skinEntryFor(state.data, night)) {
-    buttons.push({ text: 'Skincare', onClick: () => showForgotSkin(night) });
+  // One entry per area's sheet each night: undo the existing one to change it.
+  for (const area of R.slotAreas(state.data)) {
+    if (!R.slotEntryFor(state.data, area, night)) {
+      buttons.push({ text: AREA_NAMES[area], onClick: () => showForgotSlot(area, night) });
+    }
   }
-  for (const p of R.productsIn(state.data, 'treatment')) {
-    if (R.coversNight(state.data, p.id, night) && !R.treatmentEntryFor(state.data, p.id, night)) {
+  for (const p of R.productsIn(state.data, 'check')) {
+    if (R.coversNight(state.data, p.id, night) && !R.checkEntryFor(state.data, p.id, night)) {
       buttons.push({
         text: p.name,
         onClick: () => logAndClose({ kind: 'used', productId: p.id, night, addedLater: true }),
       });
     }
   }
-  if (R.productsIn(state.data, 'hair').length) {
-    buttons.push({ text: 'Hair mask', onClick: () => showForgotHair(night) });
+  for (const r of R.cyclesIn(state.data)) {
+    buttons.push({ text: r.name, onClick: () => showForgotCycle(r.id, night) });
   }
   buttons.push({ text: 'Cancel', style: 'quiet', onClick: closeSheet });
   showSheet({ label: dayLabel(night), title: 'What did you forget to log?', buttons });
 }
 
-function showForgotSkin(night) {
+function showForgotSlot(area, night) {
   showSheet({
-    tone: 'skin', label: dayLabel(night),
-    title: 'Skincare',
-    note: faceNote(night),
+    tone: AREA_TONES[area], label: dayLabel(night),
+    title: AREA_NAMES[area],
+    note: faceNote(area, night),
     hint: 'What did you use that night?',
     buttons: [
-      ...R.productsIn(state.data, 'skin').map((p) => ({
+      ...R.productsIn(state.data, 'slot', area).map((p) => ({
         text: p.name,
-        onClick: () => logForgotSkin(night, p),
+        onClick: () => logForgotSlot(area, night, p),
       })),
-      { text: 'Skipped / rest night', onClick: () => logAndClose({ kind: 'skipped', night, addedLater: true }) },
+      { text: 'Skipped / rest night', onClick: () => logAndClose({ kind: 'skipped', area, night, addedLater: true }) },
       { text: 'Back', style: 'quiet', onClick: () => showAddForgot(night) },
     ],
   });
 }
 
 // It already happened, so a warning only asks "is this right?"
-function logForgotSkin(night, product) {
+function logForgotSlot(area, night, product) {
   const log = () => logAndClose({ kind: 'used', productId: product.id, night, addedLater: true });
   const nearby = R.nearbyUse(state.data, product.id, night);
   if (!nearby) {
@@ -833,23 +858,24 @@ function logForgotSkin(night, product) {
   }
   const distance = count(Math.abs(R.nightsBetween(nearby, night)), 'day');
   showSheet({
-    tone: 'skin', label: 'Heads up',
+    tone: AREA_TONES[area], label: 'Heads up',
     title: `You also used the ${product.nick} ${distance} ${nearby < night ? 'before' : 'later'}`,
     sub: 'Check this is right before saving.',
     buttons: [
-      { text: 'Choose again', style: 'primary', onClick: () => showForgotSkin(night) },
+      { text: 'Choose again', style: 'primary', onClick: () => showForgotSlot(area, night) },
       { text: 'Log it anyway', onClick: log },
     ],
   });
 }
 
-function showForgotHair(night) {
+function showForgotCycle(routineId, night) {
+  const routine = R.routineById(state.data, routineId);
   showSheet({
-    tone: 'hair', label: dayLabel(night),
-    title: 'Hair mask',
+    tone: AREA_TONES[routine.area], label: dayLabel(night),
+    title: routine.name,
     hint: 'Which one did you use?',
     buttons: [
-      ...R.productsIn(state.data, 'hair').map((p) => ({
+      ...R.products(state.data).filter((p) => p.routineId === routineId).map((p) => ({
         text: p.name,
         onClick: () => logAndClose({ kind: 'used', productId: p.id, night, addedLater: true }),
       })),
@@ -876,7 +902,7 @@ function ruleText(routine) {
   const { rule } = routine;
   switch (rule.type) {
     case 'nightly': return 'Every night';
-    case 'interval': return `Once every ${rule.nights} nights, alone (replaces the nightly one)`;
+    case 'interval': return `Once every ${rule.nights} nights, alone`;
     case 'cycle': return `${rule.uses} × ${rule.repeat.name}, then 1 × ${rule.then.name}`;
     case 'treatment': return `${count(rule.days, 'day')} treatment, started by you`;
     default: return '';
@@ -997,7 +1023,7 @@ function showNewRoutine() {
   showSheet({
     label: 'New routine',
     title: 'What kind of routine?',
-    sub: 'Every night and treatments are for the face or the chin. Once every N nights is for the face, and a cycle is for hair.',
+    sub: 'Any kind can be for the face, the chin or the hair.',
     buttons: [
       ...NEW_TYPES.map(({ type, text }) => ({ text, onClick: () => showNewRoutineForm(type) })),
       { text: 'Cancel', style: 'quiet', onClick: closeSheet },
@@ -1006,8 +1032,8 @@ function showNewRoutine() {
 }
 
 // Face / Chin buttons. Read the choice from `value`.
-function areaChoice(areas, onChange) {
-  const choice = { value: areas[0] };
+function areaChoice(areas, onChange, start = areas[0]) {
+  const choice = { value: start };
   const buttons = areas.map((area) => {
     const btn = actionButton(AREA_NAMES[area], () => {
       choice.value = area;
@@ -1025,34 +1051,24 @@ function areaChoice(areas, onChange) {
 }
 
 const NEW_HINTS = {
-  nightly: {
-    face: 'The face gets one product a night. A due "once every N nights" routine replaces it.',
-    chin: 'It gets its own checkbox on the Skincare card, separate from the face.',
-  },
-  interval: { face: 'It replaces the every-night product on its night. After you add it, the app asks when you last used it.' },
-  cycle: { hair: 'Track suggests the next one, like the hair masks now.' },
-  treatment: {
-    face: 'It gets its own checkbox. You start it with "I\'ve started it", and day 1 is that day.',
-    chin: 'It gets its own checkbox. You start it with "I\'ve started it", and day 1 is that day.',
-  },
+  nightly: 'If it\'s the only every-night routine in its area, Track suggests it each night with Used it or Skipped. With two or more in the same area, each gets its own checkbox.',
+  interval: 'On its night it replaces the every-night routines in its area. After you add it, the app asks when you last used it.',
+  cycle: 'Track shows which one is next, like the hair masks.',
+  treatment: 'It gets its own checkbox. You start it with "I\'ve started it", and day 1 is that day.',
 };
 
 function showNewRoutineForm(type) {
   const L = R.LIMITS;
-  const areas = R.AREAS_FOR_TYPE[type];
   const fields = {};
+  // Any area; a cycle starts on hair, everything else on the face.
+  const areas = type === 'cycle' ? ['hair', 'face', 'chin'] : ['face', 'chin', 'hair'];
   let area = areas[0];
-  const parts = [];
-
-  if (areas.length > 1) {
-    const choice = areaChoice(areas, (picked) => {
-      area = picked;
-      sheetEl.querySelector('.sheet').dataset.tone = AREA_TONES[area];
-      document.getElementById('sheet-sub').textContent = NEW_HINTS[type][area];
-      document.getElementById('sheet-label').textContent = `New · ${AREA_NAMES[area]}`;
-    });
-    parts.push(choice.node);
-  }
+  const choice = areaChoice(R.AREAS, (picked) => {
+    area = picked;
+    sheetEl.querySelector('.sheet').dataset.tone = AREA_TONES[area];
+    document.getElementById('sheet-label').textContent = `New · ${AREA_NAMES[area]}`;
+  }, area);
+  const parts = [choice.node];
   if (type === 'cycle') {
     fields.name = field('Name', '', { max: L.name, placeholder: 'Hair masks' });
     fields.repeatName = field('Product used in a row', '', { max: L.name, placeholder: 'Moisture mask' });
@@ -1085,7 +1101,7 @@ function showNewRoutineForm(type) {
     tone: AREA_TONES[area],
     label: `New · ${AREA_NAMES[area]}`,
     title: NEW_TYPES.find((t) => t.type === type).text,
-    sub: NEW_HINTS[type][area],
+    sub: NEW_HINTS[type],
     extra: parts,
     buttons: [
       { text: 'Add routine', style: 'primary', onClick: save },
@@ -1175,7 +1191,7 @@ function checkOpeningSheet() {
   if (!next) return;
   if (next.kind === 'start') showStart(next.productId);
   else if (next.kind === 'ask') showAsk(next.productId, next.nights);
-  else showTonight();
+  else showTonight(next.area);
 }
 
 function startApp() {

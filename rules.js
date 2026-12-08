@@ -6,19 +6,20 @@
 (function (root) {
   // Must match the version in index.html, app.js, style.css and
   // service-worker.js, so old and new files never run together.
-  const VERSION = 'routine-tracker-v9';
+  const VERSION = 'routine-tracker-v10';
 
   // A "night" runs from 4:00 am to 3:59 am the next day, so logging at
   // 3 am after a late night still counts for the evening before.
   const NIGHT_END_HOUR = 4;
-  // Tonight's skincare sheet only opens between 7 pm and 4 am.
+  // Tonight's sheet only opens between 7 pm and 4 am.
   const EVENING_START_HOUR = 19;
-  // After this many nights in a row with no skincare entry, the app can't
-  // know what was used, so it counts the last one as a possible use of any
-  // "once every N nights" product and waits N nights from there.
+  // After this many nights in a row with nothing logged in an area, the app
+  // can't know what was used, so it counts the last one as a possible use of
+  // that area's "once every N nights" products and waits N nights from there.
   const GAP_NIGHTS = 3;
 
-  const STORAGE_KEY = 'routineTracker.v5';
+  const STORAGE_KEY = 'routineTracker.v6';
+  const V5_STORAGE_KEY = 'routineTracker.v5';
   const V4_STORAGE_KEY = 'routineTracker.v4';
   const V3_STORAGE_KEY = 'routineTracker.v3';
   const V2_STORAGE_KEY = 'routineTracker.v2';
@@ -26,19 +27,11 @@
 
   const AREAS = ['face', 'chin', 'hair'];
   const RULE_TYPES = ['nightly', 'interval', 'cycle', 'treatment'];
-  // Where each rule type can be used. The face gets one product a night
-  // (nightly, or a due interval one); a chin routine and any treatment get
-  // their own checkbox; hair follows its cycle.
-  const AREAS_FOR_TYPE = {
-    nightly: ['face', 'chin'],
-    interval: ['face'],
-    cycle: ['hair'],
-    treatment: ['face', 'chin'],
-  };
-  // Marker shapes for new routines, in the order they're given out.
+  // Marker shapes for new routines, in the order they're given out. Face and
+  // chin are rose, hair is plum.
   const MARKERS = {
     skincare: ['ring', 'dot', 'triangle', 'square', 'square-ring', 'triangle-down', 'bar'],
-    haircare: ['diamond', 'diamond-ring', 'bar-hair'],
+    haircare: ['diamond', 'diamond-ring', 'square-hair', 'dot-hair', 'ring-hair', 'bar-hair'],
   };
 
   // The starting routines. They're copied into the saved data the first time;
@@ -46,14 +39,14 @@
   //
   // id:     permanent; entries point to it, so names can change freely
   // name:   full name; `nick` is how it's called in sentences
-  // area:   'face' | 'chin' | 'hair'. Face routines share one product a night;
-  //         a chin routine is logged on its own, independent of the face.
+  // area:   'face' | 'chin' | 'hair'. Any rule type works in any area, and each
+  //         area is independent of the others (see "How each product is logged").
   // marker: 'dot' | 'ring' | 'triangle' | 'diamond'
   // paused: true while it's paused in Settings (hidden, history kept)
   // rule, one of four types:
   //   { type: 'nightly' }                        every night
   //   { type: 'interval', nights }               once every N nights, alone
-  //                                              (replaces the nightly one)
+  //                                              (replaces its area's nightly ones)
   //   { type: 'cycle', uses, repeat, then }      X of `repeat`, then 1 of `then`;
   //                                              each is { id, name, nick }
   //   { type: 'treatment', days }                N days, started manually
@@ -91,7 +84,7 @@
   //   treatments  { [productId]: { startedOn, keepGoing, finishedOn } }
   function emptyData() {
     return {
-      version: 5,
+      version: 6,
       routines: JSON.parse(JSON.stringify(DEFAULT_ROUTINES)),
       entries: [],
       starts: {},
@@ -134,19 +127,40 @@
     return products(data).find((p) => p.id === id) || null;
   }
 
-  // Which log a product belongs to. Each one is independent of the others:
-  //   'skin'       the face: one product a night
-  //   'treatment'  its own checkbox (a treatment, or anything on the chin)
-  //   'hair'
-  function routineOf(product) {
-    if (product.rule.type === 'treatment' || product.area === 'chin') return 'treatment';
-    return product.area === 'hair' ? 'hair' : 'skin';
+  // ---------- How each product is logged ----------
+  // Every area (face, chin, hair) works the same way:
+  //   'slot'   one product a night, chosen by the rules and logged on tonight's
+  //            sheet (Used it / Skipped / Used something else): the area's
+  //            every-night routine, if it has just one, and its "once every N
+  //            nights" routines, which replace it on their night.
+  //   'check'  its own checkbox: a treatment, or an every-night routine when
+  //            the area has two or more of them.
+  //   'cycle'  a cycle: the next of its two products, logged whenever it's used.
+  // Areas never affect each other.
+
+  function active(data) {
+    return products(data).filter((p) => !p.paused);
   }
 
-  // Only routines that aren't paused. productById still finds paused ones, so
-  // their past entries show normally.
-  function productsIn(data, routine) {
-    return products(data).filter((p) => !p.paused && routineOf(p) === routine);
+  function logOf(data, product) {
+    const { type } = product.rule;
+    if (type === 'cycle') return 'cycle';
+    if (type === 'treatment') return 'check';
+    if (type === 'interval') return 'slot';
+    const nightly = active(data).filter((p) => p.area === product.area && p.rule.type === 'nightly');
+    return nightly.length > 1 ? 'check' : 'slot';
+  }
+
+  // Active products logged a given way, optionally only in one area. Paused
+  // ones are left out; productById still finds them, so their past entries
+  // show normally.
+  function productsIn(data, log, area = null) {
+    return active(data).filter((p) => logOf(data, p) === log && (!area || p.area === area));
+  }
+
+  // Cycle routines that aren't paused, optionally only in one area.
+  function cyclesIn(data, area = null) {
+    return data.routines.filter((r) => !r.paused && r.rule.type === 'cycle' && (!area || r.area === area));
   }
 
   // ---------- Editing routines ----------
@@ -169,9 +183,6 @@
     if (!AREAS.includes(r.area)) return 'Choose face, chin or hair.';
     const { rule } = r;
     if (!RULE_TYPES.includes(rule.type)) return 'Choose a kind of routine.';
-    if (!AREAS_FOR_TYPE[rule.type].includes(r.area)) {
-      return `This kind of routine can only be for: ${AREAS_FOR_TYPE[rule.type].join(' or ')}.`;
-    }
     if (rule.type === 'interval' && !within(rule.nights, LIMITS.nights)) {
       return `The number of nights must be from ${LIMITS.nights[0]} to ${LIMITS.nights[1]}.`;
     }
@@ -213,25 +224,8 @@
     return { ...data, routines: data.routines.map((r) => (r.id === id ? routine : r)) };
   }
 
-  // Two active routines that would compete for the same spot, or null. The
-  // face has one "every night" product and hair follows one cycle.
-  function routineConflict(data, routine) {
-    if (routine.paused) return null;
-    const single = (routine.area === 'face' && routine.rule.type === 'nightly') || routine.rule.type === 'cycle';
-    if (!single) return null;
-    const other = data.routines.find((r) => r.id !== routine.id && !r.paused
-      && r.area === routine.area && r.rule.type === routine.rule.type);
-    if (!other) return null;
-    return routine.rule.type === 'cycle'
-      ? `Hair follows one cycle at a time. Pause or delete ${other.name} first.`
-      : `The face has one every-night product. Pause or delete ${other.name} first.`;
-  }
-
   function setPaused(data, id, paused) {
-    const routine = routineById(data, id);
-    if (!routine) throw new Error(`Unknown routine: ${id}`);
-    const problem = routineConflict(data, { ...routine, paused });
-    if (problem) throw new Error(problem);
+    if (!routineById(data, id)) throw new Error(`Unknown routine: ${id}`);
     return { ...data, routines: data.routines.map((r) => (r.id === id ? { ...r, paused } : r)) };
   }
 
@@ -264,7 +258,7 @@
       routine.rule.repeat = item('a', fields.repeatName);
       routine.rule.then = item('b', fields.thenName);
     }
-    const problem = routineProblem(routine) || routineConflict(data, routine);
+    const problem = routineProblem(routine);
     if (problem) throw new Error(problem);
     routine.marker = nextMarker(data, area);
     return { data: { ...data, routines: [...data.routines, routine] }, id };
@@ -323,7 +317,7 @@
 
   // ---------- Entries ----------
   // {
-  //   id, night: 'YYYY-MM-DD', routine: 'skin' | 'treatment' | 'hair',
+  //   id, night: 'YYYY-MM-DD', routine: how it was logged, 'slot' | 'check' | 'cycle',
   //   kind: 'used' | 'skipped' ('unsure' only in entries from older versions),
   //   productId, product: name at the time of logging (both null unless used),
   //   nick: short name at the time (null unless used), area: 'face' | 'chin' | 'hair',
@@ -351,28 +345,31 @@
     return sorted(data.entries).filter((e) => e.night === night);
   }
 
-  function skinEntryFor(data, night) {
-    return data.entries.find((e) => e.routine === 'skin' && e.night === night) || null;
+  // The night's one-product-a-night entry in an area (used or skipped).
+  function slotEntryFor(data, area, night) {
+    return data.entries.find((e) => e.routine === 'slot' && e.area === area && e.night === night) || null;
   }
 
-  function treatmentEntryFor(data, productId, night) {
+  function checkEntryFor(data, productId, night) {
     return data.entries.find(
-      (e) => e.routine === 'treatment' && e.productId === productId && e.night === night
+      (e) => e.routine === 'check' && e.productId === productId && e.night === night
     ) || null;
   }
 
-  // Returns new data with the entry added. A skip is always for the face.
-  // Throws if the entry is invalid, or if that night already has a face
-  // entry or the same treatment (undo it first).
-  function addEntry(data, { kind, productId = null, night, now = new Date(), addedLater = false }) {
+  // Returns new data with the entry added. A skip is for an area's slot.
+  // Throws if the entry is invalid, or if that night already has the area's
+  // slot entry or the same checkbox (undo it first).
+  function addEntry(data, { kind, productId = null, area = 'face', night, now = new Date(), addedLater = false }) {
     if (kind !== 'used' && kind !== 'skipped') throw new Error(`Unknown kind: ${kind}`);
     const product = kind === 'used' ? productById(data, productId) : null;
     if (kind === 'used' && !product) throw new Error(`Unknown product: ${productId}`);
-    const routine = product ? routineOf(product) : 'skin';
-    if (routine === 'skin' && skinEntryFor(data, night)) {
-      throw new Error(`Night ${night} already has a skincare entry`);
+    if (!product && !AREAS.includes(area)) throw new Error(`Unknown area: ${area}`);
+    const routine = product ? logOf(data, product) : 'slot';
+    const where = product ? product.area : area;
+    if (routine === 'slot' && slotEntryFor(data, where, night)) {
+      throw new Error(`Night ${night} already has a ${where} entry`);
     }
-    if (routine === 'treatment' && treatmentEntryFor(data, productId, night)) {
+    if (routine === 'check' && checkEntryFor(data, productId, night)) {
       throw new Error(`Night ${night} already has ${productId}`);
     }
     const entry = {
@@ -383,7 +380,7 @@
       productId: product ? product.id : null,
       product: product ? product.name : null,
       nick: product ? product.nick : null,
-      area: product ? product.area : 'face',
+      area: where,
       marker: product ? product.marker : null,
       loggedAt: now.toISOString(),
       addedLater,
@@ -445,13 +442,13 @@
     return { ...data, answers: data.answers.filter((a) => a.id !== id) };
   }
 
-  // Answers to show on a day. A real entry for that night replaces them.
+  // Answers to show on a day. A real entry in that area replaces them.
   function answersForNight(data, night) {
-    if (skinEntryFor(data, night)) return [];
-    return data.answers.filter((a) => a.nights.includes(night));
+    return data.answers.filter((a) => a.nights.includes(night)
+      && !slotEntryFor(data, (productById(data, a.productId) || { area: 'face' }).area, night));
   }
 
-  // ---------- Skincare rules ----------
+  // ---------- "Once every N nights" rules ----------
 
   // Nights the product was definitely used: logged, plus the starting date.
   function confirmedUses(data, productId) {
@@ -466,8 +463,14 @@
   // Runs of nights in a row before `night` that the app knows nothing about.
   // Nights up to the last definite use don't matter, and the starting answer
   // covers everything before the day it was given.
+  // A night counts as known when its area has a slot entry, or one of the
+  // area's every-night checkboxes is ticked.
   function unknownRuns(data, productId, night) {
-    const known = new Set(data.entries.filter((e) => e.routine === 'skin').map((e) => e.night));
+    const { area } = productById(data, productId);
+    const nightly = (e) => (productById(data, e.productId) || { rule: {} }).rule.type === 'nightly';
+    const known = new Set(data.entries
+      .filter((e) => e.area === area && (e.routine === 'slot' || (e.routine === 'check' && nightly(e))))
+      .map((e) => e.night));
     for (const a of data.answers) {
       if (a.productId === productId) a.nights.forEach((n) => known.add(n));
     }
@@ -495,12 +498,13 @@
   // The latest night the product might have been used without being logged:
   // { night, reason: 'unsure' | 'maybe' | 'gap' }, or null.
   function lastPossibleUse(data, productId, night) {
+    const { area } = productById(data, productId);
     const found = [];
     const start = startFor(data, productId);
     if (start && start.kind === 'unsure') found.push({ night: start.answeredOn, reason: 'unsure' });
     for (const a of data.answers) {
       if (a.productId !== productId || a.kind !== 'maybe') continue;
-      const open = a.nights.filter((n) => n < night && !skinEntryFor(data, n)).sort();
+      const open = a.nights.filter((n) => n < night && !slotEntryFor(data, area, n)).sort();
       if (open.length) found.push({ night: open[open.length - 1], reason: 'maybe' });
     }
     for (const run of unknownRuns(data, productId, night)) {
@@ -538,13 +542,33 @@
     return { ...status, due: true };
   }
 
-  // The product to suggest: a due "once every N nights" product, otherwise
-  // the nightly one. While anything is unknown, it stays with the nightly one.
-  function skinSuggestion(data, night) {
-    const face = productsIn(data, 'skin');
-    return face.find((p) => p.rule.type === 'interval' && intervalStatus(data, p.id, night).due)
-      || face.find((p) => p.rule.type === 'nightly')
+  function intervalsIn(data, area = null) {
+    return productsIn(data, 'slot', area).filter((p) => p.rule.type === 'interval');
+  }
+
+  // The product to suggest for an area's slot: a due "once every N nights"
+  // product, otherwise the area's every-night one (if it has just one). While
+  // anything is unknown, it stays with the every-night one. Null if none.
+  function slotSuggestion(data, area, night) {
+    const slot = productsIn(data, 'slot', area);
+    return slot.find((p) => p.rule.type === 'interval' && intervalStatus(data, p.id, night).due)
+      || slot.find((p) => p.rule.type === 'nightly')
       || null;
+  }
+
+  // True when a "once every N nights" product is (or was) used alone in the
+  // area that night, so the area's every-night checkboxes step aside. Ones
+  // already ticked still show.
+  function aloneTonight(data, area, night) {
+    const entry = slotEntryFor(data, area, night);
+    if (entry) return entry.kind === 'used' && (productById(data, entry.productId) || { rule: {} }).rule.type === 'interval';
+    const suggestion = slotSuggestion(data, area, night);
+    return Boolean(suggestion) && suggestion.rule.type === 'interval';
+  }
+
+  // Areas with something to log on tonight's sheet, in order.
+  function slotAreas(data) {
+    return AREAS.filter((area) => productsIn(data, 'slot', area).length);
   }
 
   // Which sheet to show when the app opens, or null for none:
@@ -552,18 +576,22 @@
   //                                      when it isn't in the log
   //   { kind: 'ask', productId, nights } "Did you use it last night?", asked
   //                                      only when it could change tonight
-  //   { kind: 'tonight' }                7 pm–4 am, tonight not logged yet
-  function openingSheet(data, now) {
+  //   { kind: 'tonight', area }          7 pm–4 am, that area's slot not
+  //                                      logged yet (face first)
+  // Pass `area` to only look at that area (the questions still come first).
+  function openingSheet(data, now, onlyArea = null) {
     const tonight = nightOf(now);
-    const intervals = productsIn(data, 'skin').filter((p) => p.rule.type === 'interval');
-    const unanswered = intervals.find((p) => needsStart(data, p.id));
+    const unanswered = intervalsIn(data).find((p) => needsStart(data, p.id));
     if (unanswered) return { kind: 'start', productId: unanswered.id };
-    if (skinEntryFor(data, tonight)) return null;
-    for (const p of intervals) {
-      const { ask } = intervalStatus(data, p.id, tonight);
-      if (ask) return { kind: 'ask', productId: p.id, nights: ask };
+    for (const area of onlyArea ? [onlyArea] : AREAS) {
+      if (slotEntryFor(data, area, tonight)) continue;
+      for (const p of intervalsIn(data, area)) {
+        const { ask } = intervalStatus(data, p.id, tonight);
+        if (ask) return { kind: 'ask', productId: p.id, nights: ask };
+      }
+      if (isEvening(now) && slotSuggestion(data, area, tonight)) return { kind: 'tonight', area };
     }
-    return isEvening(now) && skinSuggestion(data, tonight) ? { kind: 'tonight' } : null;
+    return null;
   }
 
   // For adding a past night: the closest definite use that is too close to
@@ -596,7 +624,7 @@
       days,
       keepGoing: t.keepGoing,
       checkIn: day >= days && !t.keepGoing,
-      done: Boolean(treatmentEntryFor(data, productId, night)),
+      done: Boolean(checkEntryFor(data, productId, night)),
     };
   }
 
@@ -647,25 +675,26 @@
     return updateTreatment(data, productId, { finishedOn: nightOf(now) });
   }
 
-  // ---------- Hair rules ----------
+  // ---------- Cycles ----------
 
-  // { next, other, done, of, lastNight, doneOn }, or null with no hair cycle.
-  //   next/other: product ids; done: uses of the repeated mask since the last
-  //   repair (capped for display); lastNight: night of the most recent mask.
-  function hairStatus(data, night) {
-    const repeat = productsIn(data, 'hair')
-      .find((p) => p.rule.type === 'cycle' && p.rule.role === 'repeat');
-    if (!repeat) return null;
-    const { uses, partner } = repeat.rule;
-    const hair = sorted(data.entries).filter((e) => e.routine === 'hair' && e.kind === 'used'
-      && (e.productId === repeat.id || e.productId === partner));
+  // { routineId, next, other, done, of, lastNight, doneOn }
+  //   next/other: product ids; done: uses of the repeated product since the
+  //   last "then" one (capped for display); lastNight: its most recent use.
+  function cycleStatus(data, routineId, night) {
+    const routine = routineById(data, routineId);
+    const { uses } = routine.rule;
+    const repeat = routine.rule.repeat.id;
+    const partner = routine.rule.then.id;
+    const hair = sorted(data.entries).filter((e) => e.kind === 'used'
+      && (e.productId === repeat || e.productId === partner));
     let count = 0;
     for (const e of hair) count = e.productId === partner ? 0 : count + 1;
     const last = hair.length ? hair[hair.length - 1] : null;
     const partnerIsNext = count >= uses;
     return {
-      next: partnerIsNext ? partner : repeat.id,
-      other: partnerIsNext ? repeat.id : partner,
+      routineId,
+      next: partnerIsNext ? partner : repeat,
+      other: partnerIsNext ? repeat : partner,
       done: Math.min(count, uses),
       of: uses,
       lastNight: last ? last.night : null,
@@ -776,6 +805,21 @@
     return { ...old, version: 5, routines: old.routines.map((r) => ({ ...r, paused: false })), entries };
   }
 
+  // Version 6 names how each entry was logged instead of which screen it
+  // belonged to: 'skin' (the face) becomes 'slot', 'treatment' becomes 'check'
+  // and 'hair' becomes 'cycle'. Nothing else changes.
+  function migrateV5(old) {
+    if (!isObject(old) || old.version !== 5 || !Array.isArray(old.entries)) {
+      throw new Error("Can't read the saved log");
+    }
+    const names = { skin: 'slot', treatment: 'check', hair: 'cycle' };
+    const entries = old.entries.map((e) => {
+      if (!names[e.routine]) throw new Error(`Unknown log: ${e.routine}`);
+      return { ...e, routine: names[e.routine] };
+    });
+    return { ...old, version: 6, entries };
+  }
+
   const isCount = (n) => Number.isInteger(n) && n >= 1;
 
   function checkRoutine(r) {
@@ -795,7 +839,7 @@
   // Throws if the data isn't complete and readable.
   function checkData(data) {
     const check = (ok, what) => { if (!ok) throw new Error(`Can't read the saved ${what}`); };
-    check(isObject(data) && data.version === 5, 'data version');
+    check(isObject(data) && data.version === 6, 'data version');
     check([data.routines, data.entries, data.answers].every(Array.isArray), 'lists');
     check(isObject(data.starts) && isObject(data.treatments), 'routine status');
     for (const r of data.routines) check(checkRoutine(r), 'routine');
@@ -803,7 +847,7 @@
     check(unique(data.routines.map((r) => r.id)) && unique(products(data).map((p) => p.id)), 'routine ids');
     for (const e of data.entries) {
       check(isObject(e) && e.id && isNight(e.night)
-        && ['skin', 'treatment', 'hair'].includes(e.routine)
+        && ['slot', 'check', 'cycle'].includes(e.routine)
         && ['used', 'skipped', 'unsure'].includes(e.kind)
         && (e.kind !== 'used' || e.productId) && AREAS.includes(e.area), 'entry');
     }
@@ -826,16 +870,20 @@
     const raw = storage.getItem(STORAGE_KEY);
     if (raw !== null) return checkData(JSON.parse(raw));
 
+    const v5 = storage.getItem(V5_STORAGE_KEY);
     const v4 = storage.getItem(V4_STORAGE_KEY);
     const v3 = storage.getItem(V3_STORAGE_KEY);
     const v2 = storage.getItem(V2_STORAGE_KEY);
     const v1 = storage.getItem(V1_STORAGE_KEY);
-    if (v4 === null && v3 === null && v2 === null && v1 === null) return emptyData();
+    if ([v5, v4, v3, v2, v1].every((v) => v === null)) return emptyData();
 
+    // Each older version is converted step by step; the originals stay.
     let data;
-    if (v4 !== null) data = migrateV4(JSON.parse(v4));
+    if (v5 !== null) data = JSON.parse(v5);
+    else if (v4 !== null) data = migrateV4(JSON.parse(v4));
     else if (v3 !== null) data = migrateV4(migrateV3(JSON.parse(v3)));
     else data = migrateV4(migrateV2(v2 !== null ? JSON.parse(v2) : migrateV1(JSON.parse(v1))));
+    data = migrateV5(data);
     checkData(data);
     saveData(data, storage);
     return data;
@@ -851,17 +899,18 @@
   // loadData/saveData are deliberately not called load/save: an older app.js
   // must fail to start with this file instead of mixing data formats.
   const Rules = {
-    VERSION, STORAGE_KEY, V4_STORAGE_KEY, V3_STORAGE_KEY, V2_STORAGE_KEY, V1_STORAGE_KEY, emptyData,
-    products, productById, routineOf, productsIn,
-    LIMITS, AREAS_FOR_TYPE, routineById, routineProblem, routineConflict, editRoutine, setPaused,
+    VERSION, STORAGE_KEY, V5_STORAGE_KEY, V4_STORAGE_KEY, V3_STORAGE_KEY, V2_STORAGE_KEY, V1_STORAGE_KEY,
+    AREAS, emptyData,
+    products, productById, logOf, productsIn, cyclesIn,
+    LIMITS, routineById, routineProblem, editRoutine, setPaused,
     deleteRoutine, addRoutine, nextMarker, coversNight,
     nightOf, addDays, nightsBetween, isEvening, parseNight, dateStr,
-    entriesForNight, skinEntryFor, treatmentEntryFor, addEntry, removeEntry,
+    entriesForNight, slotEntryFor, checkEntryFor, addEntry, removeEntry,
     latestStartDate, setStart, startFor, removeStart, addAnswer, removeAnswer, answersForNight,
-    confirmedUses, intervalStatus, skinSuggestion, openingSheet, nearbyUse,
+    confirmedUses, intervalStatus, intervalsIn, slotSuggestion, aloneTonight, slotAreas, openingSheet, nearbyUse,
     treatmentStatus, treatmentCovers, startTreatment, canUndoStart, undoStartTreatment,
     keepTreatmentGoing, finishTreatment,
-    hairStatus, loadData, saveData,
+    cycleStatus, loadData, saveData,
   };
 
   if (typeof module !== 'undefined' && module.exports) module.exports = Rules;

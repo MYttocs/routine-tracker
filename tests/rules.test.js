@@ -35,7 +35,7 @@ const start = (rows = [], answer = { kind: 'date', lastUsed: '2026-11-10' }, day
   log(rows, R.setStart(R.emptyData(), { productId: 'cosrx', now: at(day, 12), ...answer }));
 
 const serum = (from, to) => Array.from({ length: to - from + 1 }, (_, i) => [from + i, 'serum']);
-const suggested = (data, day) => R.skinSuggestion(data, night(day)).id;
+const suggested = (data, day) => R.slotSuggestion(data, 'face', night(day)).id;
 const status = (data, day) => R.intervalStatus(data, 'cosrx', night(day));
 const answer = (data, days, kind, day) =>
   R.addAnswer(data, { productId: 'cosrx', nights: days.map(night), kind, now: at(day, 21) });
@@ -81,7 +81,7 @@ test('logging it early anyway restarts the count', () => {
 });
 test('undo brings the earlier count back', () => {
   let d = start([[1, 'cosrx'], ...serum(2, 7), [8, 'cosrx']]);
-  d = R.removeEntry(d, R.skinEntryFor(d, night(8)).id);
+  d = R.removeEntry(d, R.slotEntryFor(d, 'face', night(8)).id);
   assert.equal(suggested(d, 8), 'cosrx');
 });
 test('a forgotten COSRX added later updates the count', () => {
@@ -102,9 +102,9 @@ console.log('First open: when did you last use the COSRX?');
 test('COSRX in the log: no question. Nov 29 -> serum until Dec 5, due Dec 6', () => {
   let d = log([[-1, 'cosrx']]); // Nov 29
   assert.equal(night(-1), '2026-11-29');
-  assert.deepEqual(R.openingSheet(d, at(0, 21)), { kind: 'tonight' }); // Nov 30
+  assert.deepEqual(R.openingSheet(d, at(0, 21)), { kind: 'tonight', area: 'face' }); // Nov 30
   assert.equal(R.openingSheet(d, at(1, 10)), null);
-  assert.deepEqual(R.openingSheet(d, at(1, 21)), { kind: 'tonight' });
+  assert.deepEqual(R.openingSheet(d, at(1, 21)), { kind: 'tonight', area: 'face' });
   d = log(serum(0, 5), d);
   for (let day = 0; day <= 5; day++) assert.equal(suggested(d, day), 'serum');
   assert.equal(suggested(d, 6), 'cosrx');
@@ -180,7 +180,7 @@ test('only accepts a real date up to last night', () => {
 test('unlogged nights before the answer (the trip) are covered by it', () => {
   const d = R.setStart(log([[-15, 'cosrx']]), { productId: 'cosrx', kind: 'date', lastUsed: night(-15), now: at(1, 12) });
   assert.equal(suggested(d, 1), 'cosrx');
-  assert.deepEqual(R.openingSheet(d, at(1, 21)), { kind: 'tonight' });
+  assert.deepEqual(R.openingSheet(d, at(1, 21)), { kind: 'tonight', area: 'face' });
 });
 test('undoing the answer asks again', () => {
   assert.equal(R.openingSheet(R.removeStart(start(), 'cosrx'), at(1, 12)).kind, 'start');
@@ -197,7 +197,7 @@ test('asks when the COSRX is due and last night has no entry, day or evening', (
 test('until it is answered, the suggestion is the serum', () => assert.equal(suggested(dueWithHole(), 10), 'serum'));
 test('asks nothing when the COSRX is not due', () => {
   const d = start([[1, 'cosrx'], [2, 'serum']]); // Dec 3 missing
-  assert.deepEqual(R.openingSheet(d, at(4, 21)), { kind: 'tonight' });
+  assert.deepEqual(R.openingSheet(d, at(4, 21)), { kind: 'tonight', area: 'face' });
   assert.equal(R.openingSheet(d, at(4, 10)), null);
   assert.equal(suggested(d, 4), 'serum');
 });
@@ -206,14 +206,14 @@ test('asks nothing once tonight is logged', () => {
 });
 test('asks nothing when last night was skipped', () => {
   const d = log([[9, 'skipped']], dueWithHole());
-  assert.deepEqual(R.openingSheet(d, at(10, 21)), { kind: 'tonight' });
+  assert.deepEqual(R.openingSheet(d, at(10, 21)), { kind: 'tonight', area: 'face' });
   assert.equal(suggested(d, 10), 'cosrx');
 });
 test('"No" suggests the COSRX tonight, without saving a skip', () => {
   const d = answer(dueWithHole(), [9], 'no', 10);
   assert.equal(suggested(d, 10), 'cosrx');
-  assert.deepEqual(R.openingSheet(d, at(10, 21)), { kind: 'tonight' });
-  assert.equal(R.skinEntryFor(d, night(9)), null);
+  assert.deepEqual(R.openingSheet(d, at(10, 21)), { kind: 'tonight', area: 'face' });
+  assert.equal(R.slotEntryFor(d, 'face', night(9)), null);
 });
 test('"Yes, or not sure" waits 7 nights from last night, not until tomorrow', () => {
   const d = log(serum(10, 15), answer(dueWithHole(), [9], 'maybe', 10));
@@ -221,7 +221,7 @@ test('"Yes, or not sure" waits 7 nights from last night, not until tomorrow', ()
   assert.equal(suggested(d, 11), 'serum');
   assert.equal(suggested(d, 15), 'serum');
   assert.equal(suggested(d, 16), 'cosrx');
-  assert.equal(R.skinEntryFor(d, night(9)), null);
+  assert.equal(R.slotEntryFor(d, 'face', night(9)), null);
 });
 test('a real entry for that night replaces the answer', () => {
   let d = answer(dueWithHole(), [9], 'maybe', 10);
@@ -247,7 +247,7 @@ console.log('Gaps of 3 or more nights');
 test('3 missing nights -> serum, no question', () => {
   const d = dueWithHole(); // Dec 9, 10 and 11 missing
   assert.equal(suggested(d, 12), 'serum');
-  assert.deepEqual(R.openingSheet(d, at(12, 21)), { kind: 'tonight' });
+  assert.deepEqual(R.openingSheet(d, at(12, 21)), { kind: 'tonight', area: 'face' });
   assert.equal(R.openingSheet(d, at(12, 10)), null);
   assert.deepEqual(status(d, 12).possible, { night: night(11), reason: 'gap' });
 });
@@ -260,7 +260,7 @@ test('the COSRX comes back 7 nights after the last unlogged night', () => {
 test('a week of travel works the same way', () => {
   const d = start([[1, 'cosrx'], [2, 'serum']]); // Dec 3 to 9 missing
   assert.equal(suggested(d, 10), 'serum');
-  assert.deepEqual(R.openingSheet(d, at(10, 21)), { kind: 'tonight' });
+  assert.deepEqual(R.openingSheet(d, at(10, 21)), { kind: 'tonight', area: 'face' });
 });
 test('a gap while the COSRX was not due still counts', () => {
   const d = start([[1, 'cosrx'], [2, 'serum'], ...serum(6, 11)]); // Dec 3 to 5 missing
@@ -354,7 +354,7 @@ test('logged on its own, in any order, on COSRX and skipped nights too', () => {
 });
 test('chin cream alone does not answer for the face', () => {
   const d = log([[1, 'chin-cream']], start());
-  assert.deepEqual(R.openingSheet(d, at(1, 22)), { kind: 'tonight' });
+  assert.deepEqual(R.openingSheet(d, at(1, 22)), { kind: 'tonight', area: 'face' });
 });
 test('from day 30 it asks, but never ends by itself', () => {
   const d = R.startTreatment(R.emptyData(), 'chin-cream', at(1, 12));
@@ -383,16 +383,17 @@ test('a wrong tap on "I\'ve started it" can be undone on day 1 only', () => {
 });
 
 console.log('Hair masks');
+const masks = (d, n) => R.cycleStatus(d, 'hair-masks', n);
 test('fewer than 3 moisture masks since the last repair -> moisture', () => {
-  const s = R.hairStatus(log([[1, 'mask-moisture'], [3, 'mask-moisture']]), night(5));
+  const s = masks(log([[1, 'mask-moisture'], [3, 'mask-moisture']]), night(5));
   assert.deepEqual([s.next, s.done, s.lastNight], ['mask-moisture', 2, night(3)]);
 });
 test('3 moisture masks since the last repair -> repair', () => {
   const d = log([[1, 'mask-moisture'], [2, 'mask-moisture'], [3, 'mask-moisture']]);
-  assert.equal(R.hairStatus(d, night(5)).next, 'mask-repair');
+  assert.equal(R.cycleStatus(d, 'hair-masks', night(5)).next, 'mask-repair');
 });
 test('logging the repair resets to 0 of 3', () => {
-  const s = R.hairStatus(log([
+  const s = masks(log([
     [1, 'mask-moisture'], [2, 'mask-moisture'], [3, 'mask-moisture'], [4, 'mask-repair'],
   ]), night(5));
   assert.deepEqual([s.next, s.done, s.of], ['mask-moisture', 0, 3]);
@@ -400,12 +401,12 @@ test('logging the repair resets to 0 of 3', () => {
 test('a forgotten mask added to a past day updates the count', () => {
   let d = log([[1, 'mask-moisture'], [4, 'mask-moisture']]);
   d = R.addEntry(d, { kind: 'used', productId: 'mask-moisture', night: night(2), now: at(5, 10), addedLater: true });
-  assert.equal(R.hairStatus(d, night(5)).next, 'mask-repair');
+  assert.equal(R.cycleStatus(d, 'hair-masks', night(5)).next, 'mask-repair');
 });
 test('hair card is done for the day once logged', () => {
   const d = log([[5, 'mask-moisture']]);
-  assert.equal(R.hairStatus(d, night(5)).doneOn, true);
-  assert.equal(R.hairStatus(d, night(6)).doneOn, false);
+  assert.equal(R.cycleStatus(d, 'hair-masks', night(5)).doneOn, true);
+  assert.equal(R.cycleStatus(d, 'hair-masks', night(6)).doneOn, false);
 });
 
 console.log('Storage');
@@ -431,7 +432,7 @@ test('every version 2 entry is kept, and the old copy is untouched', () => {
   assert.equal(d.entries.length, old.length);
   old.forEach(({ slot, ...rest }, i) => {
     const { productId, nick, area, marker, ...entry } = d.entries[i];
-    assert.deepEqual(entry, rest);
+    assert.deepEqual(entry, { ...rest, routine: { skin: 'slot', hair: 'cycle' }[rest.routine] });
   });
   assert.deepEqual(d.entries.map((e) => [e.nick, e.area]),
     [['COSRX', 'face'], ['serum', 'face'], [null, 'face'], [null, 'face'], ['avocado mask', 'hair'], ['repair mask', 'hair']]);
@@ -443,8 +444,8 @@ test('every version 2 entry is kept, and the old copy is untouched', () => {
 test('an old "Not sure" stays in History without forcing a rest night', () => {
   const d = R.setStart(R.loadData(fakeStorage({ [R.V2_STORAGE_KEY]: v2Log })),
     { productId: 'cosrx', kind: 'date', lastUsed: night(-5), now: at(-1, 12) });
-  assert.equal(R.skinSuggestion(d, night(-1)).id, 'serum');
-  assert.equal(R.skinEntryFor(d, night(-2)).kind, 'unsure');
+  assert.equal(R.slotSuggestion(d, 'face', night(-1)).id, 'serum');
+  assert.equal(R.slotEntryFor(d, 'face', night(-2)).kind, 'unsure');
 });
 test('the first version\'s log is converted, last entry per day wins', () => {
   const t = at(4, 22).getTime();
@@ -533,8 +534,9 @@ const v3Text = JSON.stringify(v3Data);
 test('version 3 data is converted with every entry and answer, and kept as a backup', () => {
   const s = fakeStorage({ [R.V3_STORAGE_KEY]: v3Text });
   const d = R.loadData(s);
-  assert.equal(d.version, 5);
-  assert.deepEqual(d.entries.map(({ nick, area, marker, ...e }) => e), v3Data.entries);
+  assert.equal(d.version, 6);
+  const names = { skin: 'slot', treatment: 'check', hair: 'cycle' };
+  assert.deepEqual(d.entries.map(({ nick, area, marker, ...e }) => e), v3Data.entries.map((e) => ({ ...e, routine: names[e.routine] })));
   assert.deepEqual(d.entries.map((e) => [e.productId, e.nick, e.area, e.marker]), [
     ['cosrx', 'COSRX', 'face', 'dot'], ['serum', 'serum', 'face', 'ring'], ['chin-cream', 'chin cream', 'chin', 'triangle'],
     ['mask-moisture', 'avocado mask', 'hair', 'diamond'], [null, null, 'face', null],
@@ -558,21 +560,21 @@ test('converted products are the same as before', () => {
 });
 test('converted data gives the same suggestions as before', () => {
   const d = R.loadData(fakeStorage({ [R.V3_STORAGE_KEY]: v3Text }));
-  assert.equal(R.skinSuggestion(d, night(7)).id, 'serum');
+  assert.equal(R.slotSuggestion(d, 'face', night(7)).id, 'serum');
   assert.deepEqual(R.intervalStatus(d, 'cosrx', night(8)).ask, [night(6), night(7)]);
-  assert.equal(R.hairStatus(d, night(5)).next, 'mask-repair');
+  assert.equal(R.cycleStatus(d, 'hair-masks', night(5)).next, 'mask-repair');
   assert.equal(R.treatmentStatus(d, 'chin-cream', night(5)).day, 4);
-  assert.deepEqual(R.productsIn(d, 'skin').map((p) => p.id), ['serum', 'cosrx']);
-  assert.deepEqual(R.productsIn(d, 'treatment').map((p) => p.id), ['chin-cream']);
-  assert.deepEqual(R.productsIn(d, 'hair').map((p) => p.id), ['mask-moisture', 'mask-repair']);
+  assert.deepEqual(R.productsIn(d, 'slot').map((p) => p.id), ['serum', 'cosrx']);
+  assert.deepEqual(R.productsIn(d, 'check').map((p) => p.id), ['chin-cream']);
+  assert.deepEqual(R.productsIn(d, 'cycle').map((p) => p.id), ['mask-moisture', 'mask-repair']);
 });
 test('new entries still point to the same products', () => {
   let d = R.loadData(fakeStorage({ [R.V3_STORAGE_KEY]: v3Text }));
   d = R.addEntry(d, { kind: 'used', productId: 'mask-repair', night: night(5), now: at(5, 22) });
   d = R.addEntry(d, { kind: 'used', productId: 'chin-cream', night: night(5), now: at(5, 22, 1) });
   assert.deepEqual(d.entries.slice(-2).map((e) => [e.routine, e.productId, e.product]),
-    [['hair', 'mask-repair', 'Yellow Reparative Mask'], ['treatment', 'chin-cream', 'Chin cream']]);
-  assert.equal(R.hairStatus(d, night(6)).next, 'mask-moisture');
+    [['cycle', 'mask-repair', 'Yellow Reparative Mask'], ['check', 'chin-cream', 'Chin cream']]);
+  assert.equal(R.cycleStatus(d, 'hair-masks', night(6)).next, 'mask-moisture');
 });
 test('a saved routine with wrong settings stops instead of loading', () => {
   const d = R.emptyData();
@@ -589,12 +591,22 @@ test('a saved routine with wrong settings stops instead of loading', () => {
   assert.throws(() => R.saveData({ ...d, routines: [...d.routines, d.routines[0]] }, fakeStorage()));
 });
 
+test('version 5 data is converted, and kept as a backup', () => {
+  const fromV3 = R.loadData(fakeStorage({ [R.V3_STORAGE_KEY]: v3Text }));
+  const back = { skin: 'slot', treatment: 'check', hair: 'cycle' };
+  const old = Object.fromEntries(Object.entries(back).map(([k, v]) => [v, k]));
+  const v5Text = JSON.stringify({ ...fromV3, version: 5, entries: fromV3.entries.map((e) => ({ ...e, routine: old[e.routine] })) });
+  const s = fakeStorage({ [R.V5_STORAGE_KEY]: v5Text, [R.V4_STORAGE_KEY]: '{oops' });
+  assert.deepEqual(R.loadData(s), fromV3);
+  assert.equal(s.store[R.V5_STORAGE_KEY], v5Text);
+  assert.throws(() => R.loadData(fakeStorage({ [R.V5_STORAGE_KEY]: v5Text.replace('"slot"', '"x"').replace('"skin"', '"mystery"') })));
+});
 test('version 4 data is converted, and kept as a backup', () => {
   const v3 = fakeStorage({ [R.V3_STORAGE_KEY]: v3Text });
   const fromV3 = R.loadData(v3);
   const { nick, area, marker, ...plain } = fromV3.entries[0];
   const v4 = { ...fromV3, version: 4, routines: fromV3.routines.map(({ paused, ...r }) => r),
-    entries: fromV3.entries.map(({ nick, area, marker, ...e }) => e) };
+    entries: fromV3.entries.map(({ nick, area, marker, ...e }) => ({ ...e, routine: { slot: 'skin', check: 'treatment', cycle: 'hair' }[e.routine] })) };
   const v4Text = JSON.stringify(v4);
   const s = fakeStorage({ [R.V4_STORAGE_KEY]: v4Text, [R.V3_STORAGE_KEY]: '{oops' });
   assert.deepEqual(R.loadData(s), fromV3);
@@ -633,9 +645,9 @@ test('changing the treatment length moves the check-in', () => {
 });
 test('cycle: length and product names; the products keep their ids', () => {
   let d = log([[1, 'mask-moisture'], [2, 'mask-moisture']]);
-  assert.equal(R.hairStatus(d, night(3)).next, 'mask-moisture');
+  assert.equal(R.cycleStatus(d, 'hair-masks', night(3)).next, 'mask-moisture');
   d = R.editRoutine(d, 'hair-masks', { uses: 2, repeatName: 'Avocado', thenName: 'Protein mask' });
-  assert.equal(R.hairStatus(d, night(3)).next, 'mask-repair');
+  assert.equal(R.cycleStatus(d, 'hair-masks', night(3)).next, 'mask-repair');
   assert.equal(R.productById(d, 'mask-repair').name, 'Protein mask');
   assert.equal(R.productById(d, 'mask-moisture').name, 'Avocado');
   assert.deepEqual(d.entries.map((e) => e.product), ['Garnier Fructis Hair Food Avocado Mask', 'Garnier Fructis Hair Food Avocado Mask']);
@@ -660,8 +672,8 @@ test('a paused routine is not suggested, asked about or shown', () => {
   assert.equal(R.productById(d, 'cosrx').name, 'COSRX BHA Blackhead Power Liquid');
   assert.equal(suggested(R.setPaused(d, 'cosrx', false), 10), 'cosrx');
   d = R.setPaused(R.setPaused(R.startTreatment(d, 'chin-cream', at(1, 12)), 'chin-cream', true), 'hair-masks', true);
-  assert.deepEqual(R.productsIn(d, 'treatment'), []);
-  assert.equal(R.hairStatus(d, night(5)), null);
+  assert.deepEqual(R.productsIn(d, 'check'), []);
+  assert.deepEqual(R.cyclesIn(d), []);
 });
 test('a deleted routine leaves its entries and names in the log', () => {
   let d = log([[1, 'cosrx'], [2, 'serum']], start());
@@ -677,12 +689,21 @@ test('a deleted routine leaves its entries and names in the log', () => {
 });
 test('with no face routine there is no tonight sheet', () => {
   const d = R.deleteRoutine(R.deleteRoutine(R.emptyData(), 'serum'), 'cosrx');
-  assert.equal(R.skinSuggestion(d, night(5)), null);
+  assert.equal(R.slotSuggestion(d, 'face', night(5)), null);
   assert.equal(R.openingSheet(d, at(5, 21)), null);
 });
 
-console.log('New routines');
+console.log('New routines, any kind in any area');
 const add = (d, fields) => R.addRoutine(d, fields);
+const slot = (d, area, day) => (R.slotSuggestion(d, area, night(day)) || {}).id || null;
+const logIn = (rows, d) => {
+  rows.forEach(([day, what, area], i) => {
+    const fields = what === 'skipped' ? { kind: 'skipped', area } : { kind: 'used', productId: what };
+    d = R.addEntry(d, { ...fields, night: night(day), now: at(day, 22, i) });
+  });
+  return d;
+};
+
 test('a new "once every N nights" face routine asks when it was last used, then counts', () => {
   const { data, id } = add(log(serum(2, 3), start([[1, 'cosrx']])), { type: 'interval', area: 'face', name: ' Glycolic toner ', nick: 'toner', nights: 4 });
   const r = R.routineById(data, id);
@@ -694,7 +715,7 @@ test('a new "once every N nights" face routine asks when it was last used, then 
   d = log([[4, 'serum']], d);
   assert.equal(suggested(d, 5), id);
   d = log([[5, id]], d);
-  assert.equal(d.entries.at(-1).routine, 'skin');
+  assert.equal(d.entries.at(-1).routine, 'slot');
   assert.equal(suggested(d, 6), 'serum');
 });
 test('"I don\'t remember" for a new routine waits its N nights', () => {
@@ -708,72 +729,156 @@ test('the short name is optional', () => {
   const { data, id } = add(R.emptyData(), { type: 'treatment', area: 'face', name: 'Azelaic gel', nick: '  ', days: 14 });
   assert.equal(R.routineById(data, id).nick, 'Azelaic gel');
 });
-test('a new chin routine every night: its own checkbox, independent of the face', () => {
-  const { data, id } = add(R.emptyData(), { type: 'nightly', area: 'chin', name: 'Chin serum' });
-  assert.deepEqual(R.productsIn(data, 'treatment').map((p) => p.id), ['chin-cream', id]);
-  assert.equal(R.coversNight(data, id, night(3)), true);
-  assert.equal(R.coversNight(data, 'chin-cream', night(3)), false);
-  const d = log([[3, 'serum'], [3, id]], data);
-  assert.deepEqual(d.entries.map((e) => [e.routine, e.area]), [['skin', 'face'], ['treatment', 'chin']]);
-  assert.throws(() => log([[3, id]], d), /already has/);
-  assert.equal(suggested(d, 4), 'serum');
+test('every kind works in every area; no limits', () => {
+  let d = R.emptyData();
+  for (const area of R.AREAS) {
+    for (const fields of [
+      { type: 'nightly', name: 'N' }, { type: 'interval', name: 'I', nights: 5 },
+      { type: 'cycle', name: 'C', uses: 2, repeatName: 'A', thenName: 'B' }, { type: 'treatment', name: 'T', days: 9 },
+    ]) d = add(d, { ...fields, area }).data;
+  }
+  assert.equal(d.routines.length, 16);
+  assert.equal(R.cyclesIn(d).length, 4);
+  assert.equal(R.cyclesIn(d, 'face').length, 1);
 });
-test('a new treatment starts as a pickup, then counts days', () => {
-  let { data: d, id } = add(R.emptyData(), { type: 'treatment', area: 'chin', name: 'Chin gel', days: 10 });
-  assert.equal(R.treatmentStatus(d, id, night(1)).state, 'pickup');
-  d = R.startTreatment(d, id, at(1, 12));
-  assert.equal(R.treatmentStatus(d, id, night(10)).checkIn, true);
-  assert.equal(R.treatmentStatus(d, 'chin-cream', night(10)).state, 'pickup');
-});
-test('a new hair cycle replaces a paused one and counts only its own masks', () => {
-  let d = log([[1, 'mask-moisture'], [2, 'mask-moisture'], [3, 'mask-moisture']]);
-  assert.throws(() => add(d, { type: 'cycle', area: 'hair', name: 'Masks', uses: 2, repeatName: 'Oil', thenName: 'Protein' }), /one cycle at a time.*Hair masks/);
-  d = R.setPaused(d, 'hair-masks', true);
-  const added = add(d, { type: 'cycle', area: 'hair', name: 'Masks', uses: 2, repeatName: 'Oil', thenName: 'Protein' });
-  d = added.data;
-  const r = R.routineById(d, added.id);
-  assert.equal(r.marker, 'diamond-ring');
-  assert.deepEqual(R.products(d).filter((p) => p.routineId === added.id).map((p) => [p.name, p.rule.role]), [['Oil', 'repeat'], ['Protein', 'once']]);
-  let h = R.hairStatus(d, night(4));
-  assert.deepEqual([h.next, h.done, h.lastNight], [r.rule.repeat.id, 0, null]);
-  d = log([[4, r.rule.repeat.id], [5, r.rule.repeat.id]], d);
-  h = R.hairStatus(d, night(6));
-  assert.deepEqual([h.next, h.done, h.of], [r.rule.then.id, 2, 2]);
-  assert.throws(() => R.setPaused(d, 'hair-masks', false), /Pause or delete Masks first/);
-});
-test('the face has one every-night routine', () => {
-  const d = R.emptyData();
-  assert.throws(() => add(d, { type: 'nightly', area: 'face', name: 'Moisturizer' }), /one every-night product.*Retino-Mela/);
-  const paused = R.setPaused(d, 'serum', true);
-  const { data, id } = add(paused, { type: 'nightly', area: 'face', name: 'Moisturizer' });
-  assert.equal(suggested(data, 3), id);
-  assert.throws(() => R.setPaused(data, 'serum', false), /Moisturizer/);
-});
-test('each kind only where it works, and settings are checked', () => {
+test('wrong settings are still refused with a reason', () => {
   const d = R.emptyData();
   const refused = [
-    [{ type: 'interval', area: 'chin', name: 'X', nights: 5 }, /only be for: face/],
-    [{ type: 'interval', area: 'hair', name: 'X', nights: 5 }, /only be for: face/],
-    [{ type: 'cycle', area: 'face', name: 'X', uses: 2, repeatName: 'A', thenName: 'B' }, /only be for: hair/],
-    [{ type: 'nightly', area: 'hair', name: 'X' }, /face or chin/],
-    [{ type: 'treatment', area: 'hair', name: 'X', days: 5 }, /face or chin/],
     [{ type: 'interval', area: 'face', name: 'X', nights: 1 }, /from 2 to 60/],
-    [{ type: 'treatment', area: 'face', name: 'X' }, /days/],
+    [{ type: 'treatment', area: 'hair', name: 'X' }, /days/],
+    [{ type: 'cycle', area: 'chin', name: 'X', uses: 0, repeatName: 'A', thenName: 'B' }, /in a row/],
     [{ type: 'nightly', area: 'chin', name: '   ' }, /name/],
     [{ type: 'nightly', area: 'neck', name: 'X' }, /face, chin or hair/],
     [{ type: 'weekly', area: 'face', name: 'X' }, /kind of routine/],
   ];
   for (const [fields, reason] of refused) assert.throws(() => add(d, fields), reason, JSON.stringify(fields));
 });
+
+console.log('Areas');
+test('your routine is logged the same way as before', () => {
+  const d = R.emptyData();
+  assert.deepEqual(R.products(d).map((p) => [p.id, R.logOf(d, p)]),
+    [['serum', 'slot'], ['cosrx', 'slot'], ['chin-cream', 'check'], ['mask-moisture', 'cycle'], ['mask-repair', 'cycle']]);
+  assert.deepEqual(R.slotAreas(d), ['face']);
+});
+test('one every-night chin routine works like the face: suggested, skipped, its own night', () => {
+  let { data: d, id } = add(R.emptyData(), { type: 'nightly', area: 'chin', name: 'Chin serum' });
+  assert.deepEqual(R.slotAreas(d), ['face', 'chin']);
+  assert.equal(slot(d, 'chin', 3), id);
+  assert.equal(slot(d, 'face', 3), 'serum');
+  d = logIn([[3, 'serum'], [3, 'skipped', 'chin']], d);
+  assert.deepEqual(d.entries.map((e) => [e.routine, e.area, e.kind]), [['slot', 'face', 'used'], ['slot', 'chin', 'skipped']]);
+  assert.throws(() => logIn([[3, id]], d), /already has a chin entry/);
+  assert.throws(() => logIn([[3, 'skipped', 'face']], d), /already has a face entry/);
+  assert.throws(() => R.addEntry(d, { kind: 'skipped', area: 'neck', night: night(4) }), /area/);
+});
+test('tonight\'s sheet: face first, then the next area not logged yet', () => {
+  let { data: d, id } = add(R.emptyData(), { type: 'nightly', area: 'chin', name: 'Chin serum' });
+  d = R.setStart(d, { productId: 'cosrx', kind: 'date', lastUsed: night(1), now: at(2, 12) });
+  assert.deepEqual(R.openingSheet(d, at(3, 21)), { kind: 'tonight', area: 'face' });
+  assert.deepEqual(R.openingSheet(d, at(3, 21), 'chin'), { kind: 'tonight', area: 'chin' });
+  d = logIn([[3, 'serum']], d);
+  assert.deepEqual(R.openingSheet(d, at(3, 21)), { kind: 'tonight', area: 'chin' });
+  d = logIn([[3, id]], d);
+  assert.equal(R.openingSheet(d, at(3, 21)), null);
+  assert.equal(R.openingSheet(d, at(3, 12)), null);
+});
+test('two every-night face routines: a checkbox each; the COSRX still replaces them', () => {
+  let { data: d, id } = add(log(serum(2, 7), start([[1, 'cosrx']])), { type: 'nightly', area: 'face', name: 'Moisturizer' });
+  assert.deepEqual(R.productsIn(d, 'check', 'face').map((p) => p.id), ['serum', id]);
+  assert.deepEqual(R.productsIn(d, 'slot', 'face').map((p) => p.id), ['cosrx']);
+  assert.equal(slot(d, 'face', 7), null);
+  assert.equal(R.aloneTonight(d, 'face', night(7)), false);
+  d = logIn([[7, id]], R.removeEntry(d, d.entries.find((e) => e.night === night(7)).id));
+  assert.equal(d.entries.at(-1).routine, 'check');
+  assert.equal(slot(d, 'face', 8), 'cosrx');
+  assert.equal(R.aloneTonight(d, 'face', night(8)), true);
+  assert.equal(R.aloneTonight(d, 'chin', night(8)), false);
+  d = logIn([[8, 'cosrx']], d);
+  assert.equal(R.aloneTonight(d, 'face', night(8)), true);
+  assert.equal(slot(d, 'face', 9), null);
+  assert.equal(R.aloneTonight(d, 'face', night(9)), false);
+  // Pausing the second one brings the serum back to the face's sheet.
+  d = R.setPaused(d, id, true);
+  assert.equal(R.logOf(d, R.productById(d, 'serum')), 'slot');
+  assert.equal(slot(d, 'face', 9), 'serum');
+});
+test('a ticked every-night checkbox counts as a known night for the questions', () => {
+  let { data: d, id } = add(log([...serum(2, 5)], start([[1, 'cosrx']])), { type: 'nightly', area: 'face', name: 'Moisturizer' });
+  d = logIn([[6, id], [7, 'serum']], d);
+  assert.equal(slot(d, 'face', 8), 'cosrx');
+});
+test('"once every N nights" on hair: replaces the hair every-night one, with its own questions', () => {
+  let d = add(R.emptyData(), { type: 'nightly', area: 'hair', name: 'Hair oil', nick: 'oil' }).data;
+  const added = add(d, { type: 'interval', area: 'hair', name: 'Clarifying shampoo', nick: 'shampoo', nights: 4 });
+  d = added.data;
+  const oil = d.routines.find((r) => r.name === 'Hair oil').id;
+  const shampoo = added.id;
+  assert.deepEqual(R.openingSheet(d, at(1, 12)), { kind: 'start', productId: 'cosrx' });
+  d = R.setStart(d, { productId: 'cosrx', kind: 'date', lastUsed: night(-10), now: at(1, 12) });
+  assert.deepEqual(R.openingSheet(d, at(1, 12)), { kind: 'start', productId: shampoo });
+  d = R.setStart(d, { productId: shampoo, kind: 'date', lastUsed: night(0), now: at(1, 12) });
+  d = logIn([[1, 'serum'], [1, oil], [2, 'serum'], [2, oil], [3, 'serum'], [3, oil]], d);
+  assert.equal(slot(d, 'hair', 3), oil);
+  assert.equal(slot(d, 'hair', 4), shampoo);
+  assert.equal(slot(d, 'face', 4), 'cosrx');
+  // Face entries don't tell anything about the hair.
+  d = logIn([[4, shampoo], [5, 'serum'], [6, 'serum']], d);
+  assert.deepEqual(R.intervalStatus(d, shampoo, night(9)).lastUsed, night(4));
+  assert.deepEqual(R.openingSheet(d, at(7, 12), 'hair'), null);
+  d = logIn([[7, 'serum'], [8, 'serum']], d);
+  assert.deepEqual(R.intervalStatus(d, shampoo, night(9)).possible, { night: night(8), reason: 'gap' });
+});
+test('"once every N nights" on the chin is independent of the face', () => {
+  let { data: d, id } = add(R.emptyData(), { type: 'interval', area: 'chin', name: 'Chin peel', nights: 3 });
+  d = R.setStart(d, { productId: 'cosrx', kind: 'date', lastUsed: night(1), now: at(2, 12) });
+  d = R.setStart(d, { productId: id, kind: 'date', lastUsed: night(1), now: at(2, 12) });
+  d = logIn([[2, 'serum'], [2, 'skipped', 'chin'], [3, 'serum']], d);
+  assert.deepEqual(R.openingSheet(d, at(4, 12)), { kind: 'ask', productId: id, nights: [night(3)] });
+  d = R.addAnswer(d, { productId: id, nights: [night(3)], kind: 'no', now: at(4, 12) });
+  assert.deepEqual(R.answersForNight(d, night(3)).map((a) => a.productId), [id]);
+  assert.equal(slot(d, 'chin', 4), id);
+  assert.equal(slot(d, 'face', 4), 'serum');
+  assert.equal(R.aloneTonight(d, 'chin', night(4)), true);
+  assert.equal(R.aloneTonight(d, 'face', night(4)), false);
+});
+test('several cycles at once, in any area, each counting its own products', () => {
+  let d = log([[1, 'mask-moisture'], [2, 'mask-moisture'], [3, 'mask-moisture']]);
+  const hair = add(d, { type: 'cycle', area: 'hair', name: 'Oils', uses: 2, repeatName: 'Argan', thenName: 'Castor' });
+  d = hair.data;
+  const face = add(d, { type: 'cycle', area: 'face', name: 'Masks', uses: 1, repeatName: 'Clay', thenName: 'Sheet' });
+  d = face.data;
+  const oils = R.routineById(d, hair.id);
+  const masks = R.routineById(d, face.id);
+  assert.deepEqual([oils.marker, masks.marker], ['diamond-ring', 'square']);
+  assert.deepEqual(R.cyclesIn(d).map((r) => r.id), ['hair-masks', hair.id, face.id]);
+  assert.equal(R.cycleStatus(d, 'hair-masks', night(4)).next, 'mask-repair');
+  assert.deepEqual([R.cycleStatus(d, hair.id, night(4)).next, R.cycleStatus(d, hair.id, night(4)).done], [oils.rule.repeat.id, 0]);
+  d = logIn([[4, oils.rule.repeat.id], [4, masks.rule.repeat.id], [5, oils.rule.repeat.id]], d);
+  assert.equal(d.entries.find((e) => e.productId === masks.rule.repeat.id).area, 'face');
+  assert.equal(R.cycleStatus(d, hair.id, night(6)).next, oils.rule.then.id);
+  assert.equal(R.cycleStatus(d, face.id, night(6)).next, masks.rule.then.id);
+  assert.equal(R.cycleStatus(d, 'hair-masks', night(6)).next, 'mask-repair');
+  assert.equal(R.cycleStatus(d, face.id, night(4)).doneOn, true);
+  assert.equal(slot(d, 'face', 5), 'serum');
+});
+test('a treatment on the hair: its own checkbox with days', () => {
+  let { data: d, id } = add(R.emptyData(), { type: 'treatment', area: 'hair', name: 'Scalp lotion', days: 5 });
+  assert.deepEqual(R.productsIn(d, 'check', 'hair').map((p) => p.id), [id]);
+  d = R.startTreatment(d, id, at(1, 12));
+  d = logIn([[1, id]], d);
+  assert.deepEqual([d.entries[0].routine, d.entries[0].area], ['check', 'hair']);
+  assert.equal(R.treatmentStatus(d, id, night(5)).checkIn, true);
+});
 test('new routines get their own marker, and survive saving', () => {
   let d = R.emptyData();
   const markers = [];
-  for (const name of ['A', 'B', 'C', 'D', 'E']) {
-    const added = add(d, { type: 'treatment', area: 'chin', name, days: 5 });
+  for (const [name, area] of [['A', 'chin'], ['B', 'face'], ['C', 'hair'], ['D', 'hair'], ['E', 'chin']]) {
+    const added = add(d, { type: 'treatment', area, name, days: 5 });
     d = added.data;
     markers.push(R.routineById(d, added.id).marker);
   }
-  assert.deepEqual(markers, ['square', 'square-ring', 'triangle-down', 'bar', 'bar']);
+  assert.deepEqual(markers, ['square', 'square-ring', 'diamond-ring', 'square-hair', 'triangle-down']);
   const s = fakeStorage();
   R.saveData(d, s);
   assert.deepEqual(R.loadData(s), d);
