@@ -1,4 +1,4 @@
-/* routine-tracker-v12 (must match the version in rules.js) */
+/* routine-tracker-v13 (must match the version in rules.js) */
 
 /* Palette: iPhone-style dark mode. Colour only where it carries meaning:
    rose = skincare, plum = haircare. Cards are always neutral. */
@@ -716,6 +716,19 @@ button:active { opacity: 0.75; }
 }
 
 .field:first-child { margin-top: 0; }
+
+/* "Not started yet", under the start date. */
+.field button.clear-date {
+  display: block;
+  min-height: 44px;
+  padding: 0 2px;
+  border: none;
+  background: none;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 15px;
+  text-decoration: underline;
+}
 
 .field span {
   display: block;

@@ -1,6 +1,6 @@
 // Home screen: date strip, Track, History and the sheets.
 // Rules and storage live in rules.js.
-const APP_VERSION = 'routine-tracker-v12';
+const APP_VERSION = 'routine-tracker-v13';
 const R = window.Rules;
 
 const state = {
@@ -307,18 +307,18 @@ function checkRow(product, night) {
   const done = Boolean(R.checkEntryFor(state.data, product.id, night));
   if (product.rule.type !== 'treatment') return done ? null : row(checkbox(product, night));
   const t = R.treatmentStatus(state.data, product.id, night);
-  if (t.state === 'finished') return null;
+  // Finished, or planned for a later day: nothing to do tonight.
+  if (t.state === 'finished' || t.state === 'upcoming') return null;
   if (done && !t.checkIn) return null;
 
-  if (t.state === 'pickup') {
+  if (t.state === 'notStarted') {
     return row(
-      rowText(`${product.name} · Pick it up from the pharmacy`),
+      rowText(`${product.name} · Not started`),
       null,
-      el('div', { className: 'card-actions' }, actionButton(
-        'I\'ve started it',
-        () => setData(R.startTreatment(state.data, product.id, new Date())),
-        'primary'
-      )),
+      el('div', { className: 'card-actions' }, [
+        actionButton('Start today', () => setData(R.startTreatment(state.data, product.id, new Date())), 'primary'),
+        actionButton('Choose a start date', () => showTreatmentStart(product)),
+      ]),
     );
   }
 
@@ -335,7 +335,7 @@ function checkRow(product, night) {
 
   const main = done ? rowText(`${product.name} · ${treatmentDay(t)}`, 'Logged tonight') : checkbox(product, night);
   return row(main, done ? null : undo, [
-    t.checkIn ? el('p', { className: 'row-note', textContent: `Day ${t.days} · Time for your dermatologist check-in` }) : null,
+    t.checkIn ? el('p', { className: 'row-note', textContent: `Day ${t.days} is the last planned day. Keep going, or mark it finished.` }) : null,
     actions.length ? el('div', { className: 'card-actions' }, actions) : null,
   ]);
 }
@@ -366,6 +366,44 @@ function checkbox(product, night) {
     input,
     el('span', { textContent: label }),
   ]);
+}
+
+// "Dec 7", or "Dec 7, 2027" outside the current year.
+function shortDate(night) {
+  const d = R.parseNight(night);
+  const year = d.getFullYear() === R.parseNight(today()).getFullYear() ? undefined : 'numeric';
+  return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year });
+}
+
+// "Dec 7 to Jan 5", the planned days of a treatment.
+function treatmentRange(t) {
+  return `${shortDate(t.startsOn)} to ${shortDate(t.endsOn)}`;
+}
+
+// Choosing day 1 from Track, for a treatment that isn't started yet.
+function showTreatmentStart(product) {
+  const picker = datePicker(R.addDays(today(), R.START_AHEAD_DAYS), { show: today() });
+  showSheet({
+    tone: AREA_TONES[product.area], label: product.name,
+    title: 'When does it start?',
+    sub: `Day 1 is the date you choose. It can be a past day or a day ahead. It runs for ${count(product.rule.days, 'day')}.`,
+    extra: picker.elements,
+    buttons: [
+      {
+        text: 'Save this date',
+        style: 'primary',
+        onClick: () => {
+          if (!picker.value) {
+            document.getElementById('sheet-hint').textContent = 'Choose a date first.';
+            return;
+          }
+          closeSheet();
+          setData(R.setTreatmentStart(state.data, product.id, picker.value, new Date()));
+        },
+      },
+      { text: 'Cancel', style: 'quiet', onClick: closeSheet },
+    ],
+  });
 }
 
 function showFinishTreatment(product) {
@@ -560,13 +598,14 @@ function answerAndContinue(data) {
 
 // A date field that opens a small calendar. The iPhone's own date field
 // always uses the phone's language, so this one keeps dates in English.
-// `max` is the latest day that can be picked; read the choice from `value`.
-function datePicker(max) {
-  const picker = { value: null };
-  const field = el('button', { type: 'button', className: 'date', textContent: 'Choose a date' });
+// `max` is the latest day that can be picked; `value` a date already chosen;
+// `show` the month it opens on. Read the choice from `value`.
+function datePicker(max, { value = null, show = max } = {}) {
+  const picker = { value };
+  const field = el('button', { type: 'button', className: 'date', textContent: value ? dayLabel(value) : 'Choose a date' });
   const calendar = el('div', { className: 'calendar', hidden: true });
   const firstOf = (night) => `${night.slice(0, 8)}01`;
-  let month = firstOf(max);
+  let month = firstOf(value || (show > max ? max : show));
 
   const toggle = (open) => {
     calendar.hidden = !open;
@@ -920,9 +959,35 @@ function ruleText(routine) {
     case 'nightly': return 'Every night';
     case 'interval': return `Once every ${rule.nights} nights, alone${rule.careful ? ' · Careful mode' : ''}`;
     case 'cycle': return `${rule.uses} × ${rule.repeat.name}, then 1 × ${rule.then.name}`;
-    case 'treatment': return `${count(rule.days, 'day')} treatment, started by you`;
+    case 'treatment': return `${rule.days}-day treatment · ${treatmentPlan(routine)}`;
     default: return '';
   }
+}
+
+// "Dec 7 to Jan 5", "starts Dec 15", "not started" or "finished Jan 6".
+function treatmentPlan(routine) {
+  const t = R.treatmentStatus(state.data, routine.id, today());
+  if (t.state === 'notStarted') return 'not started';
+  if (t.state === 'finished') return `finished ${shortDate(t.finishedOn)}`;
+  if (t.state === 'upcoming') return `starts ${shortDate(t.startsOn)}, ${treatmentRange(t)}`;
+  return treatmentRange(t);
+}
+
+// The start date of a treatment, for the edit and new routine sheets. It can
+// be left empty until it starts. Read the choice with `read`.
+function startField(value) {
+  const picker = datePicker(R.addDays(today(), R.START_AHEAD_DAYS), { value, show: today() });
+  const clear = actionButton('Not started yet', () => {
+    picker.value = null;
+    picker.elements[0].textContent = 'Choose a date';
+  }, 'clear-date');
+  const node = el('div', { className: 'field' }, [
+    el('span', { textContent: 'Start date' }),
+    ...picker.elements,
+    clear,
+    el('small', { textContent: 'Day 1 is this date. It can be a past day, today or a day ahead. Leave it empty if it hasn\'t started.' }),
+  ]);
+  return { node, read: () => picker.value };
 }
 
 function renderSettings() {
@@ -1043,6 +1108,8 @@ function showEditRoutine(id) {
     }
     if (rule.type === 'treatment') {
       fields.days = field('Length in days', rule.days, { number: true, help: `From ${L.days[0]} to ${L.days[1]}` });
+      const started = state.data.treatments[id];
+      fields.startedOn = startField(started ? started.startedOn : null);
     }
   }
   const marker = markerChoice(routine.area, routine.marker, id);
@@ -1051,7 +1118,11 @@ function showEditRoutine(id) {
   const save = () => {
     const changes = Object.fromEntries(Object.entries(fields).map(([key, f]) => [key, f.read()]));
     try {
-      const data = R.editRoutine(state.data, id, changes);
+      let data = R.editRoutine(state.data, id, changes);
+      const started = state.data.treatments[id];
+      if ('startedOn' in changes && changes.startedOn !== (started ? started.startedOn : null)) {
+        data = R.setTreatmentStart(data, id, changes.startedOn, new Date());
+      }
       closeSheet();
       setData(data);
     } catch (err) {
@@ -1125,7 +1196,7 @@ const NEW_HINTS = {
   nightly: 'If it\'s the only every-night routine in its area, Track suggests it each night with Used it or Skipped. With two or more in the same area, each gets its own checkbox.',
   interval: 'On its night it replaces the every-night routines in its area. After you add it, the app asks when you last used it.',
   cycle: 'Track shows which one is next, and how many you\'ve done.',
-  treatment: 'It gets its own checkbox. You start it with "I\'ve started it", and day 1 is that day.',
+  treatment: 'It gets its own checkbox from its start date, with the day count. You can set the start date now or later.',
 };
 
 function showNewRoutineForm(type) {
@@ -1157,6 +1228,7 @@ function showNewRoutineForm(type) {
     }
     if (type === 'treatment') {
       fields.days = field('Length in days', '', { number: true, placeholder: '30', help: `From ${L.days[0]} to ${L.days[1]}` });
+      fields.startedOn = startField(null);
     }
   }
   fields.marker = { node: marker.node, read: () => marker.value };
@@ -1165,7 +1237,7 @@ function showNewRoutineForm(type) {
   const save = () => {
     const values = Object.fromEntries(Object.entries(fields).map(([key, f]) => [key, f.read()]));
     try {
-      const { data } = R.addRoutine(state.data, { type, area, ...values });
+      const { data } = R.addRoutine(state.data, { type, area, ...values, now: new Date() });
       closeSheet();
       setData(data);
     } catch (err) {

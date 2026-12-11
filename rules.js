@@ -6,7 +6,7 @@
 (function (root) {
   // Must match the version in index.html, app.js, style.css and
   // service-worker.js, so old and new files never run together.
-  const VERSION = 'routine-tracker-v12';
+  const VERSION = 'routine-tracker-v13';
 
   // A "night" runs from 4:00 am to 3:59 am the next day, so logging at
   // 3 am after a late night still counts for the evening before.
@@ -286,7 +286,9 @@
     const problem = routineProblem(routine);
     if (problem) throw new Error(problem);
     routine.marker = fields.marker === undefined ? nextMarker(data) : checkMarker(data, fields.marker, id);
-    return { data: { ...data, routines: [...data.routines, routine] }, id };
+    let added = { ...data, routines: [...data.routines, routine] };
+    if (type === 'treatment' && fields.startedOn) added = setTreatmentStart(added, id, fields.startedOn, fields.now);
+    return { data: added, id };
   }
 
   // Removes the routine. Its entries stay in History with their saved names.
@@ -620,20 +622,23 @@
 
   // ---------- Treatments ----------
 
-  // Day 1 is the day it was started. Days follow the calendar, so a missed
-  // night never stops or resets the count.
-  //   state: 'pickup' | 'active' | 'finished'
-  //   checkIn: the last day has arrived and neither button was chosen yet
+  // Day 1 is the start date the person chose. Days follow the calendar, so a
+  // missed night never stops or resets the count.
+  //   state: 'notStarted' | 'upcoming' | 'active' | 'finished'
+  //   startsOn, endsOn: the planned first and last day, once there's a start
+  //   checkIn: the last planned day has arrived and neither button was chosen yet
   function treatmentStatus(data, productId, night) {
     const { days } = productById(data, productId).rule;
     const t = data.treatments[productId];
-    if (!t) return { state: 'pickup', days };
-    if (t.finishedOn) return { state: 'finished', days };
+    if (!t) return { state: 'notStarted', days };
+    const planned = { days, startsOn: t.startedOn, endsOn: addDays(t.startedOn, days - 1) };
+    if (t.finishedOn) return { state: 'finished', ...planned, finishedOn: t.finishedOn };
+    if (night < t.startedOn) return { state: 'upcoming', ...planned };
     const day = nightsBetween(t.startedOn, night) + 1;
     return {
       state: 'active',
       day,
-      days,
+      ...planned,
       keepGoing: t.keepGoing,
       checkIn: day >= days && !t.keepGoing,
       done: Boolean(checkEntryFor(data, productId, night)),
@@ -662,8 +667,29 @@
 
   function startTreatment(data, productId, now = new Date()) {
     if (data.treatments[productId]) throw new Error(`${productId} was already started`);
-    const treatment = { startedOn: nightOf(now), keepGoing: false, finishedOn: null };
-    return { ...data, treatments: { ...data.treatments, [productId]: treatment } };
+    return setTreatmentStart(data, productId, nightOf(now), now);
+  }
+
+  // How far ahead a start date can be planned.
+  const START_AHEAD_DAYS = 365;
+
+  // Sets or changes the day a treatment starts (day 1): a past day, today or a
+  // planned day ahead. null means not started. Moving the start past the day
+  // it was finished begins it again. Throws if the date isn't valid.
+  function setTreatmentStart(data, productId, startedOn, now = new Date()) {
+    const product = productById(data, productId);
+    if (!product || product.rule.type !== 'treatment') throw new Error(`Not a treatment: ${productId}`);
+    const treatments = { ...data.treatments };
+    if (startedOn === null) {
+      delete treatments[productId];
+      return { ...data, treatments };
+    }
+    if (!isNight(startedOn)) throw new Error('Choose a start date.');
+    if (startedOn > addDays(nightOf(now), START_AHEAD_DAYS)) throw new Error('Choose a start date within a year from today.');
+    const current = treatments[productId];
+    const finishedOn = current && current.finishedOn && startedOn <= current.finishedOn ? current.finishedOn : null;
+    treatments[productId] = { startedOn, keepGoing: finishedOn ? current.keepGoing : false, finishedOn };
+    return { ...data, treatments };
   }
 
   // Only for a wrong tap on the first day, before anything is logged.
@@ -683,8 +709,12 @@
     return updateTreatment(data, productId, { keepGoing: true });
   }
 
+  // Finished tonight; a treatment that hasn't begun yet is simply unplanned.
   function finishTreatment(data, productId, now = new Date()) {
-    return updateTreatment(data, productId, { finishedOn: nightOf(now) });
+    const night = nightOf(now);
+    const t = data.treatments[productId];
+    if (t && night < t.startedOn) return setTreatmentStart(data, productId, null, now);
+    return updateTreatment(data, productId, { finishedOn: night });
   }
 
   // ---------- Cycles ----------
@@ -978,7 +1008,7 @@
     latestStartDate, setStart, startFor, removeStart, addAnswer, removeAnswer, answersForNight,
     confirmedUses, intervalStatus, intervalsIn, slotSuggestion, aloneTonight, slotAreas, openingSheet, nearbyUse,
     treatmentStatus, treatmentCovers, startTreatment, canUndoStart, undoStartTreatment,
-    keepTreatmentGoing, finishTreatment,
+    keepTreatmentGoing, finishTreatment, setTreatmentStart, START_AHEAD_DAYS,
     cycleStatus, loadData, saveData,
   };
 

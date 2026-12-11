@@ -365,7 +365,7 @@ test('undo removes only that entry', () => {
 
 console.log('Chin cream');
 const chin = (d, day) => R.treatmentStatus(d, 'chin-cream', night(day));
-test('starts as a pickup reminder', () => assert.equal(chin(mine(), 1).state, 'pickup'));
+test('starts as not started', () => assert.equal(chin(mine(), 1).state, 'notStarted'));
 test('the day it is started is day 1, and missed nights still count', () => {
   const d = R.startTreatment(mine(), 'chin-cream', at(1, 12));
   assert.equal(chin(d, 1).day, 1);
@@ -402,12 +402,12 @@ test('"Treatment finished" ends it and keeps the history', () => {
   assert.equal(d.entries.length, 1);
   assert.deepEqual([0, 1, 30, 31].map((n) => R.treatmentCovers(d, 'chin-cream', night(n))), [false, true, true, false]);
 });
-test('a wrong tap on "I\'ve started it" can be undone on day 1 only', () => {
+test('a wrong tap on "Start today" can be undone on day 1 only', () => {
   const d = R.startTreatment(mine(), 'chin-cream', at(1, 12));
   assert.equal(R.canUndoStart(d, 'chin-cream', night(1)), true);
   assert.equal(R.canUndoStart(d, 'chin-cream', night(2)), false);
   assert.equal(R.canUndoStart(log([[1, 'chin-cream']], d), 'chin-cream', night(1)), false);
-  assert.equal(chin(R.undoStartTreatment(d, 'chin-cream'), 1).state, 'pickup');
+  assert.equal(chin(R.undoStartTreatment(d, 'chin-cream'), 1).state, 'notStarted');
 });
 
 console.log('Hair masks');
@@ -983,6 +983,42 @@ test('deleting a routine frees its marker; its entries keep their names', () => 
   d = R.deleteRoutine(d, 'chin-cream');
   assert.equal(R.nextMarker(d), 'triangle');
   assert.equal(d.entries[0].product, 'Chin cream');
+});
+
+console.log('Treatment start dates');
+test('a chosen start date in the past counts from that day', () => {
+  const d = R.setTreatmentStart(mine(), 'chin-cream', night(3), at(10, 12));
+  assert.deepEqual([chin(d, 10).state, chin(d, 10).day, chin(d, 10).startsOn, chin(d, 10).endsOn],
+    ['active', 8, night(3), R.addDays(night(3), 29)]);
+});
+test('a start date ahead waits, then starts on its day', () => {
+  const d = R.setTreatmentStart(mine(), 'chin-cream', night(5), at(1, 12));
+  assert.equal(chin(d, 4).state, 'upcoming');
+  assert.equal(R.treatmentCovers(d, 'chin-cream', night(4)), false);
+  assert.deepEqual([chin(d, 5).state, chin(d, 5).day], ['active', 1]);
+});
+test('start dates must be real and within a year ahead; null means not started', () => {
+  assert.throws(() => R.setTreatmentStart(mine(), 'chin-cream', '2026-02-30', at(1, 12)), /start date/);
+  assert.throws(() => R.setTreatmentStart(mine(), 'chin-cream', R.addDays(night(1), 366), at(1, 12)), /within a year/);
+  assert.throws(() => R.setTreatmentStart(mine(), 'serum', night(1), at(1, 12)));
+  const d = R.setTreatmentStart(R.startTreatment(mine(), 'chin-cream', at(1, 12)), 'chin-cream', null);
+  assert.equal(chin(d, 1).state, 'notStarted');
+});
+test('moving the start past the finish begins it again', () => {
+  let d = R.finishTreatment(R.startTreatment(mine(), 'chin-cream', at(1, 12)), 'chin-cream', at(30, 12));
+  assert.equal(R.setTreatmentStart(d, 'chin-cream', night(2), at(31, 12)).treatments['chin-cream'].finishedOn, night(30));
+  d = R.setTreatmentStart(d, 'chin-cream', night(40), at(31, 12));
+  assert.deepEqual([chin(d, 40).state, chin(d, 40).day], ['active', 1]);
+});
+test('finishing a treatment that has not begun just unplans it', () => {
+  const d = R.setTreatmentStart(mine(), 'chin-cream', night(9), at(1, 12));
+  assert.equal(chin(R.finishTreatment(d, 'chin-cream', at(2, 12)), 9).state, 'notStarted');
+});
+test('a new treatment can be added with its start date', () => {
+  const { data, id } = R.addRoutine(R.emptyData(), { type: 'treatment', area: 'face', name: 'Cream', days: 14, startedOn: night(2), now: at(1, 12) });
+  assert.deepEqual([R.treatmentStatus(data, id, night(1)).state, R.treatmentStatus(data, id, night(15)).day], ['upcoming', 14]);
+  assert.equal(R.addRoutine(R.emptyData(), { type: 'treatment', area: 'face', name: 'Cream', days: 14 }).data.treatments
+    && Object.keys(R.addRoutine(R.emptyData(), { type: 'treatment', area: 'face', name: 'Cream', days: 14 }).data.treatments).length, 0);
 });
 
 console.log('Updates');

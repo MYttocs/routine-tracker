@@ -6,7 +6,7 @@ for the face, the chin or the hair. A new person starts with no routines. Sugges
 what was logged. Everything is saved on the phone. The examples below use one person's
 routine (a nightly serum, a COSRX BHA every 7 nights, a chin cream and a 3:1 hair mask cycle).
 
-It follows the routine entered in it and doesn't replace a dermatologist.
+It follows the routine entered in it and doesn't replace medical advice.
 
 ## Files
 
@@ -29,7 +29,7 @@ The routines are saved data, not code. Each routine has a permanent `id`, a name
 | `nightly` | Serum |
 | `interval`: once every N nights, alone (with careful mode on or off) | COSRX, 7 nights |
 | `cycle`: X of one product, then 1 of another | Hair masks: 3 moisture, then 1 repair |
-| `treatment`: N days, started manually | Chin cream, 30 days |
+| `treatment`: N days from a start date you choose | Chin cream, 30 days |
 
 Any rule type works in any area, and areas never affect each other. In each area:
 
@@ -40,7 +40,9 @@ Any rule type works in any area, and areas never affect each other. In each area
   and replaces it on its night. When the area's every-night routines are checkboxes, they step
   aside that night (unless already ticked). Its questions only look at its own area.
 - **Cycle**: a "Next:" row with + to log it, whenever it's used. Several can run at once.
-- **Treatment**: its own checkbox, with the day count.
+- **Treatment**: its own checkbox from its start date, with the day count. Before that, Track
+  offers "Start today" or "Choose a start date" (a past day, today or up to a year ahead).
+  Settings shows its planned days, like "30-day treatment · Dec 7 to Jan 5".
 
 Entries record how they were logged: `slot` (tonight's sheet for an area, one per area each
 night), `check` (a checkbox, one per product each night) or `cycle`. Face and chin share the
@@ -66,7 +68,7 @@ The gear at the top opens Settings:
 - **Export my log** saves everything as a `.json` file (on the iPhone, through the share
   sheet, for example to Files). There's no import yet.
 - Each routine can be **edited** (names; N nights and careful mode, cycle length or treatment
-  length; marker), **paused** or **deleted**. Its id, area and rule type don't change. In the
+  length and start date; marker), **paused** or **deleted**. Its id, area and rule type don't change. In the
   marker picker, shapes used by other routines are faded and can't be chosen.
 - A paused routine isn't suggested, asked about or shown in Track. Its past entries stay.
   A treatment's days keep counting while it's paused.
@@ -111,9 +113,9 @@ The gear at the top opens Settings:
 - Track has one Skincare card: a checkbox for each chin routine, saved as soon as it's tapped, and
   tonight's face product, logged through tonight's sheet (from 7 pm). The sheet is only about
   the face. History shows both in one Skincare card, with separate markers in the strip.
-- Chin cream is logged separately from the face, on COSRX nights too. Day 1 is the day it's
-  started, and missed nights still count as days. From day 30 the app asks "Keep going" or
-  "Treatment finished"; it never ends the treatment itself.
+- Chin cream is logged separately from the face, on COSRX nights too. Day 1 is the start date,
+  and missed nights still count as days. From the last planned day (day 30) the app asks
+  "Keep going" or "Treatment finished"; it never ends the treatment itself.
 - The hair mask suggestion is moisture until there have been 3 since the last repair.
 
 ## Saved data
@@ -132,7 +134,7 @@ node tests/rules.test.js
 
 ## Releasing an update
 
-Change the version (`routine-tracker-v12`) to the next number in `index.html`, `style.css`,
+Change the version (`routine-tracker-v13`) to the next number in `index.html`, `style.css`,
 `rules.js`, `app.js` and `service-worker.js`. **Without a new version, phones keep the old
 files.** The checks fail if the versions don't match. Then push to `main`.
 
