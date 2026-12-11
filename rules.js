@@ -6,19 +6,16 @@
 (function (root) {
   // Must match the version in index.html, app.js, style.css and
   // service-worker.js, so old and new files never run together.
-  const VERSION = 'routine-tracker-v11';
+  const VERSION = 'routine-tracker-v12';
 
   // A "night" runs from 4:00 am to 3:59 am the next day, so logging at
   // 3 am after a late night still counts for the evening before.
   const NIGHT_END_HOUR = 4;
   // Tonight's sheet only opens between 7 pm and 4 am.
   const EVENING_START_HOUR = 19;
-  // After this many nights in a row with nothing logged in an area, the app
-  // can't know what was used, so it counts the last one as a possible use of
-  // that area's "once every N nights" products and waits N nights from there.
-  const GAP_NIGHTS = 3;
 
-  const STORAGE_KEY = 'routineTracker.v6';
+  const STORAGE_KEY = 'routineTracker.v7';
+  const V6_STORAGE_KEY = 'routineTracker.v6';
   const V5_STORAGE_KEY = 'routineTracker.v5';
   const V4_STORAGE_KEY = 'routineTracker.v4';
   const V3_STORAGE_KEY = 'routineTracker.v3';
@@ -27,30 +24,32 @@
 
   const AREAS = ['face', 'chin', 'hair'];
   const RULE_TYPES = ['nightly', 'interval', 'cycle', 'treatment'];
-  // Marker shapes for new routines, in the order they're given out. Face and
-  // chin are rose, hair is plum.
-  const MARKERS = {
-    skincare: ['ring', 'dot', 'triangle', 'square', 'square-ring', 'triangle-down', 'bar'],
-    haircare: ['diamond', 'diamond-ring', 'square-hair', 'dot-hair', 'ring-hair', 'bar-hair'],
-  };
+  // The marker library: shapes that stay readable at the date strip's size,
+  // in the order new routines get them. No two routines share one. The colour
+  // comes from the area: rose for face and chin, plum for hair.
+  const MARKERS = ['dot', 'ring', 'triangle', 'diamond', 'square', 'bar', 'plus', 'triangle-down'];
 
-  // The starting routines. They're copied into the saved data the first time;
-  // after that, the saved copy is the one that counts.
-  //
+  // A routine:
   // id:     permanent; entries point to it, so names can change freely
   // name:   full name; `nick` is how it's called in sentences
   // area:   'face' | 'chin' | 'hair'. Any rule type works in any area, and each
   //         area is independent of the others (see "How each product is logged").
-  // marker: 'dot' | 'ring' | 'triangle' | 'diamond'
+  // marker: one of MARKERS, or null once all of them are taken
   // paused: true while it's paused in Settings (hidden, history kept)
   // rule, one of four types:
   //   { type: 'nightly' }                        every night
-  //   { type: 'interval', nights }               once every N nights, alone
-  //                                              (replaces its area's nightly ones)
+  //   { type: 'interval', nights, careful }      once every N nights, alone
+  //                                              (replaces its area's nightly ones);
+  //                                              careful: ask about last night
   //   { type: 'cycle', uses, repeat, then }      X of `repeat`, then 1 of `then`;
   //                                              each is { id, name, nick }
   //   { type: 'treatment', days }                N days, started manually
-  const DEFAULT_ROUTINES = [
+  //
+  // A new person starts with no routines. These are the routines that the
+  // first versions of the app had built in, before routines could be edited.
+  // They're used only to read a log saved by those versions, which didn't
+  // save its routines; they never appear for anyone else.
+  const LEGACY_ROUTINES = [
     {
       id: 'serum', name: 'Dr. Reju-All Advanced Retino-Mela serum', nick: 'serum',
       area: 'face', marker: 'ring', paused: false, rule: { type: 'nightly' },
@@ -76,16 +75,19 @@
   // Everything saved on the phone:
   //   routines    see above (products are worked out from them)
   //   entries     what was used or skipped
-  //   starts      { [productId]: { kind: 'date' | 'unsure', lastUsed, answeredOn } }
+  //   starts      { [productId]: { kind: 'date' | 'unsure', lastUsed, answeredOn, nick, area } }
   //               the answer to "When did you last use it?", asked only when
   //               it isn't in the log ('long-ago' only in older answers)
-  //   answers     [{ id, productId, nights, kind: 'no' | 'maybe', answeredAt }]
-  //               answers to "Did you use it last night?" (not log entries)
+  //   answers     [{ id, productId, nights, kind: 'no' | 'maybe', answeredAt, product, nick, area }]
+  //               answers to "Did you use it last night?" (not log entries).
+  //               Older answers may cover two nights.
   //   treatments  { [productId]: { startedOn, keepGoing, finishedOn } }
+  // Answers save the product's name, short name and area as they were, so
+  // renaming or deleting a routine never changes them in History.
   function emptyData() {
     return {
-      version: 6,
-      routines: JSON.parse(JSON.stringify(DEFAULT_ROUTINES)),
+      version: 7,
+      routines: [],
       entries: [],
       starts: {},
       answers: [],
@@ -186,6 +188,7 @@
     if (rule.type === 'interval' && !within(rule.nights, LIMITS.nights)) {
       return `The number of nights must be from ${LIMITS.nights[0]} to ${LIMITS.nights[1]}.`;
     }
+    if (rule.type === 'interval' && typeof rule.careful !== 'boolean') return 'Choose whether careful mode is on.';
     if (rule.type === 'treatment' && !within(rule.days, LIMITS.days)) {
       return `The length must be from ${LIMITS.days[0]} to ${LIMITS.days[1]} days.`;
     }
@@ -200,15 +203,20 @@
 
   // Changes a routine's names and settings. Its id, area, rule type and
   // products' ids never change, so the log keeps pointing to it. Past entries
-  // keep the names they were logged with. Throws if a setting isn't valid.
-  //   changes: { name, nick, nights, days, uses, repeatName, thenName }
+  // keep the names they were logged with; a new marker shows on past days
+  // too. Throws if a setting isn't valid.
+  //   changes: { name, nick, nights, careful, days, uses, repeatName, thenName, marker }
   function editRoutine(data, id, changes) {
     const old = routineById(data, id);
     if (!old) throw new Error(`Unknown routine: ${id}`);
     const trim = (value, fallback) => (typeof value === 'string' ? value.trim() : fallback);
     const routine = { ...old, name: trim(changes.name, old.name), nick: trim(changes.nick, old.nick), rule: { ...old.rule } };
+    if ('marker' in changes && changes.marker !== old.marker) {
+      routine.marker = checkMarker(data, changes.marker, id);
+    }
     const { rule } = routine;
     if (rule.type === 'interval' && 'nights' in changes) rule.nights = changes.nights;
+    if (rule.type === 'interval' && 'careful' in changes) rule.careful = changes.careful;
     if (rule.type === 'treatment' && 'days' in changes) rule.days = changes.days;
     if (rule.type === 'cycle') {
       if ('uses' in changes) rule.uses = changes.uses;
@@ -229,16 +237,30 @@
     return { ...data, routines: data.routines.map((r) => (r.id === id ? { ...r, paused } : r)) };
   }
 
-  // The first marker shape that no routine or entry uses yet.
-  function nextMarker(data, area) {
-    const shapes = MARKERS[area === 'hair' ? 'haircare' : 'skincare'];
-    const used = new Set([...products(data).map((p) => p.marker), ...data.entries.map((e) => e.marker)]);
-    return shapes.find((m) => !used.has(m)) || shapes[shapes.length - 1];
+  // The routine using a marker, or null. Paused routines keep theirs.
+  function markerOwner(data, marker, exceptId = null) {
+    return data.routines.find((r) => r.marker === marker && r.id !== exceptId) || null;
+  }
+
+  // The first marker no routine uses yet, or null when all are taken.
+  function nextMarker(data) {
+    return MARKERS.find((m) => !markerOwner(data, m)) || null;
+  }
+
+  // A marker that may be given to routine `id`: from the library and not used
+  // by another routine. null means no marker. Throws otherwise.
+  function checkMarker(data, marker, id) {
+    if (marker === null) return null;
+    if (!MARKERS.includes(marker)) throw new Error('Choose one of the markers.');
+    const owner = markerOwner(data, marker, id);
+    if (owner) throw new Error(`That marker is used by ${owner.name}. Choose another one.`);
+    return marker;
   }
 
   // Adds a new routine. Throws, with the reason in words, if anything's wrong.
-  //   { type, area, name, nick, nights, days, uses, repeatName, thenName, now }
+  //   { type, area, name, nick, nights, careful, days, uses, repeatName, thenName, marker }
   // The short name is optional: without one, the name is used in sentences.
+  // Without a marker, it gets the first free one. Careful mode starts off.
   // Returns { data, id }.
   function addRoutine(data, fields) {
     const { type, area } = fields;
@@ -249,7 +271,10 @@
     const routine = {
       id, name, nick: text(fields.nick) || name, area, marker: null, paused: false, rule: { type },
     };
-    if (type === 'interval') routine.rule.nights = fields.nights;
+    if (type === 'interval') {
+      routine.rule.nights = fields.nights;
+      routine.rule.careful = fields.careful === true;
+    }
     if (type === 'treatment') routine.rule.days = fields.days;
     if (type === 'cycle') {
       routine.nick = name.toLowerCase();
@@ -260,7 +285,7 @@
     }
     const problem = routineProblem(routine);
     if (problem) throw new Error(problem);
-    routine.marker = nextMarker(data, area);
+    routine.marker = fields.marker === undefined ? nextMarker(data) : checkMarker(data, fields.marker, id);
     return { data: { ...data, routines: [...data.routines, routine] }, id };
   }
 
@@ -405,7 +430,12 @@
     if (kind === 'date' && (!isNight(lastUsed) || lastUsed > latestStartDate(now))) {
       throw new Error(`Not a valid date: ${lastUsed}`);
     }
-    const start = { kind, lastUsed: kind === 'date' ? lastUsed : null, answeredOn: nightOf(now) };
+    const product = productById(data, productId);
+    if (!product) throw new Error(`Unknown product: ${productId}`);
+    const start = {
+      kind, lastUsed: kind === 'date' ? lastUsed : null, answeredOn: nightOf(now),
+      nick: product.nick, area: product.area,
+    };
     return { ...data, starts: { ...data.starts, [productId]: start } };
   }
 
@@ -434,7 +464,12 @@
 
   function addAnswer(data, { productId, nights, kind, now = new Date() }) {
     if (kind !== 'no' && kind !== 'maybe') throw new Error(`Unknown answer: ${kind}`);
-    const answer = { id: newId(), productId, nights: [...nights], kind, answeredAt: now.toISOString() };
+    const product = productById(data, productId);
+    if (!product) throw new Error(`Unknown product: ${productId}`);
+    const answer = {
+      id: newId(), productId, nights: [...nights], kind, answeredAt: now.toISOString(),
+      product: product.name, nick: product.nick, area: product.area,
+    };
     return { ...data, answers: [...data.answers, answer] };
   }
 
@@ -444,8 +479,7 @@
 
   // Answers to show on a day. A real entry in that area replaces them.
   function answersForNight(data, night) {
-    return data.answers.filter((a) => a.nights.includes(night)
-      && !slotEntryFor(data, (productById(data, a.productId) || { area: 'face' }).area, night));
+    return data.answers.filter((a) => a.nights.includes(night) && !slotEntryFor(data, a.area, night));
   }
 
   // ---------- "Once every N nights" rules ----------
@@ -460,43 +494,25 @@
     return nights.sort();
   }
 
-  // Runs of nights in a row before `night` that the app knows nothing about.
-  // Nights up to the last definite use don't matter, and the starting answer
-  // covers everything before the day it was given.
-  // A night counts as known when its area has a slot entry, or one of the
-  // area's every-night checkboxes is ticked.
-  function unknownRuns(data, productId, night) {
+  // True when the app knows nothing about last night for this product: its
+  // area has no slot entry and no ticked every-night checkbox, and there's no
+  // answer about it. The starting answer covers every night before the day it
+  // was given, so it never asks about those.
+  function lastNightUnknown(data, productId, night) {
     const { area } = productById(data, productId);
-    const nightly = (e) => (productById(data, e.productId) || { rule: {} }).rule.type === 'nightly';
-    const known = new Set(data.entries
-      .filter((e) => e.area === area && (e.routine === 'slot' || (e.routine === 'check' && nightly(e))))
-      .map((e) => e.night));
-    for (const a of data.answers) {
-      if (a.productId === productId) a.nights.forEach((n) => known.add(n));
-    }
-    const uses = confirmedUses(data, productId).filter((n) => n < night);
+    const last = addDays(night, -1);
     const start = startFor(data, productId);
-    const from = [];
-    if (uses.length) from.push(addDays(uses[uses.length - 1], 1));
-    if (start) from.push(start.answeredOn);
-    if (!from.length) return [];
-
-    const runs = [];
-    let run = [];
-    for (let n = from.sort().pop(); n < night; n = addDays(n, 1)) {
-      if (!known.has(n)) {
-        run.push(n);
-      } else if (run.length) {
-        runs.push(run);
-        run = [];
-      }
-    }
-    if (run.length) runs.push(run);
-    return runs;
+    if (start && last < start.answeredOn) return false;
+    const nightly = (e) => (productById(data, e.productId) || { rule: {} }).rule.type === 'nightly';
+    const logged = data.entries.some((e) => e.night === last && e.area === area
+      && (e.routine === 'slot' || (e.routine === 'check' && nightly(e))));
+    const answered = data.answers.some((a) => a.productId === productId && a.nights.includes(last));
+    return !logged && !answered;
   }
 
-  // The latest night the product might have been used without being logged:
-  // { night, reason: 'unsure' | 'maybe' | 'gap' }, or null.
+  // The latest night the product might have been used, from what you said:
+  // { night, reason: 'unsure' | 'maybe' }, or null. A night with nothing
+  // logged is never counted as a possible use, however long the gap.
   function lastPossibleUse(data, productId, night) {
     const { area } = productById(data, productId);
     const found = [];
@@ -507,9 +523,6 @@
       const open = a.nights.filter((n) => n < night && !slotEntryFor(data, area, n)).sort();
       if (open.length) found.push({ night: open[open.length - 1], reason: 'maybe' });
     }
-    for (const run of unknownRuns(data, productId, night)) {
-      if (run.length >= GAP_NIGHTS) found.push({ night: run[run.length - 1], reason: 'gap' });
-    }
     return found.reduce((latest, f) => (!latest || f.night > latest.night ? f : latest), null);
   }
 
@@ -517,10 +530,11 @@
   //   due         suggest it
   //   lastUsed    last night it was definitely used, or null
   //   possible    a later possible use that it's waiting on, or null
-  //   ask         unlogged nights to ask about before suggesting it, or null
+  //   ask         [last night] when careful mode should ask about it first, or null
   //   needsStart  not in the log, and "When did you last use it?" isn't answered
+  // Without careful mode it never asks and goes on from the last logged entry.
   function intervalStatus(data, productId, night) {
-    const { nights } = productById(data, productId).rule;
+    const { nights, careful } = productById(data, productId).rule;
     const tooSoon = (n) => nightsBetween(n, night) < nights;
     const uses = confirmedUses(data, productId).filter((n) => n < night);
     const lastUsed = uses.length ? uses[uses.length - 1] : null;
@@ -534,10 +548,8 @@
     }
     if (lastUsed && tooSoon(lastUsed)) return status;
 
-    const runs = unknownRuns(data, productId, night);
-    const latest = runs[runs.length - 1];
-    if (latest && latest[latest.length - 1] === addDays(night, -1) && latest.length < GAP_NIGHTS) {
-      return { ...status, ask: latest };
+    if (careful && lastNightUnknown(data, productId, night)) {
+      return { ...status, ask: [addDays(night, -1)] };
     }
     return { ...status, due: true };
   }
@@ -730,7 +742,7 @@
         routine: 'skin',
         kind: slot ? 'used' : 'skipped',
         slot,
-        product: slot ? productsOfRoutines(DEFAULT_ROUTINES).find((p) => p.id === SLOT_TO_PRODUCT[slot]).name : null,
+        product: slot ? productsOfRoutines(LEGACY_ROUTINES).find((p) => p.id === SLOT_TO_PRODUCT[slot]).name : null,
         loggedAt: new Date(old.id).toISOString(),
         addedLater: false,
       });
@@ -749,7 +761,10 @@
       if (entry.kind === 'used' && !productId) throw new Error(`Unknown slot: ${slot}`);
       return { ...entry, productId };
     });
-    return { ...emptyData(), version: 4, entries: sorted(entries) };
+    return {
+      version: 4, routines: JSON.parse(JSON.stringify(LEGACY_ROUTINES)),
+      entries: sorted(entries), starts: {}, answers: [], treatments: {},
+    };
   }
 
   // Version 3 kept a flat list of products, with a cycle as two products
@@ -820,15 +835,60 @@
     return { ...old, version: 6, entries };
   }
 
+  // Older marker names, from when face and hair had separate shape lists.
+  const OLD_MARKERS = {
+    'square-ring': 'square', 'diamond-ring': 'diamond',
+    'square-hair': 'square', 'dot-hair': 'dot', 'ring-hair': 'ring', 'bar-hair': 'bar',
+  };
+
+  // Version 7:
+  // - One marker library for every area. Each routine keeps its shape when
+  //   it can; one that shared a shape with an earlier routine gets the first
+  //   free one, so no two routines share a shape.
+  // - Careful mode on "once every N nights" routines. It's on for the ones
+  //   that already exist, since they all asked about last night before.
+  // - Answers save the product's name, short name and area, taken from the
+  //   routines as they are now.
+  function migrateV6(old) {
+    if (!isObject(old) || old.version !== 6 || !Array.isArray(old.routines) || !Array.isArray(old.answers)
+      || !isObject(old.starts)) {
+      throw new Error("Can't read the saved routines");
+    }
+    const taken = new Set();
+    const routines = old.routines.map((r) => {
+      const wanted = OLD_MARKERS[r.marker] || r.marker;
+      const marker = MARKERS.includes(wanted) && !taken.has(wanted) ? wanted : null;
+      if (marker) taken.add(marker);
+      const rule = isObject(r.rule) && r.rule.type === 'interval' ? { ...r.rule, careful: true } : r.rule;
+      return { ...r, marker, rule };
+    });
+    for (const r of routines) {
+      if (r.marker) continue;
+      r.marker = MARKERS.find((m) => !taken.has(m)) || null;
+      if (r.marker) taken.add(r.marker);
+    }
+    const all = productsOfRoutines(old.routines);
+    const named = (id) => all.find((p) => p.id === id) || null;
+    const answers = old.answers.map((a) => {
+      const p = named(a.productId);
+      return { ...a, product: p ? p.name : null, nick: p ? p.nick : null, area: p ? p.area : 'face' };
+    });
+    const starts = Object.fromEntries(Object.entries(old.starts).map(([id, s]) => {
+      const p = named(id);
+      return [id, { ...s, nick: p ? p.nick : null, area: p ? p.area : 'face' }];
+    }));
+    return { ...old, version: 7, routines, answers, starts };
+  }
+
   const isCount = (n) => Number.isInteger(n) && n >= 1;
 
   function checkRoutine(r) {
     const item = (i) => isObject(i) && i.id && i.name && i.nick;
     if (!isObject(r) || !r.id || !r.name || !r.nick || !AREAS.includes(r.area) || !isObject(r.rule)
-      || typeof r.paused !== 'boolean') return false;
+      || typeof r.paused !== 'boolean' || !(r.marker === null || MARKERS.includes(r.marker))) return false;
     switch (r.rule.type) {
       case 'nightly': return true;
-      case 'interval': return isCount(r.rule.nights);
+      case 'interval': return isCount(r.rule.nights) && typeof r.rule.careful === 'boolean';
       case 'treatment': return isCount(r.rule.days);
       case 'cycle': return isCount(r.rule.uses) && item(r.rule.repeat) && item(r.rule.then)
         && r.rule.repeat.id !== r.rule.then.id;
@@ -839,12 +899,13 @@
   // Throws if the data isn't complete and readable.
   function checkData(data) {
     const check = (ok, what) => { if (!ok) throw new Error(`Can't read the saved ${what}`); };
-    check(isObject(data) && data.version === 6, 'data version');
+    check(isObject(data) && data.version === 7, 'data version');
     check([data.routines, data.entries, data.answers].every(Array.isArray), 'lists');
     check(isObject(data.starts) && isObject(data.treatments), 'routine status');
     for (const r of data.routines) check(checkRoutine(r), 'routine');
     const unique = (list) => new Set(list).size === list.length;
     check(unique(data.routines.map((r) => r.id)) && unique(products(data).map((p) => p.id)), 'routine ids');
+    check(unique(data.routines.map((r) => r.marker).filter(Boolean)), 'markers');
     for (const e of data.entries) {
       check(isObject(e) && e.id && isNight(e.night)
         && ['slot', 'check', 'cycle'].includes(e.routine)
@@ -852,10 +913,11 @@
         && (e.kind !== 'used' || e.productId) && AREAS.includes(e.area), 'entry');
     }
     for (const a of data.answers) {
-      check(isObject(a) && Array.isArray(a.nights) && a.nights.every(isNight), 'answer');
+      check(isObject(a) && Array.isArray(a.nights) && a.nights.every(isNight) && AREAS.includes(a.area), 'answer');
     }
     for (const s of Object.values(data.starts)) {
-      check(isObject(s) && isNight(s.answeredOn) && (s.kind !== 'date' || isNight(s.lastUsed)), 'starting date');
+      check(isObject(s) && isNight(s.answeredOn) && (s.kind !== 'date' || isNight(s.lastUsed))
+        && AREAS.includes(s.area), 'starting date');
     }
     for (const t of Object.values(data.treatments)) {
       check(isObject(t) && isNight(t.startedOn) && (!t.finishedOn || isNight(t.finishedOn)), 'treatment');
@@ -870,20 +932,27 @@
     const raw = storage.getItem(STORAGE_KEY);
     if (raw !== null) return checkData(JSON.parse(raw));
 
+    const v6 = storage.getItem(V6_STORAGE_KEY);
     const v5 = storage.getItem(V5_STORAGE_KEY);
     const v4 = storage.getItem(V4_STORAGE_KEY);
     const v3 = storage.getItem(V3_STORAGE_KEY);
     const v2 = storage.getItem(V2_STORAGE_KEY);
     const v1 = storage.getItem(V1_STORAGE_KEY);
-    if ([v5, v4, v3, v2, v1].every((v) => v === null)) return emptyData();
+    // Nothing saved yet: a new person starts with no routines.
+    if ([v6, v5, v4, v3, v2, v1].every((v) => v === null)) return emptyData();
 
     // Each older version is converted step by step; the originals stay.
     let data;
-    if (v5 !== null) data = JSON.parse(v5);
-    else if (v4 !== null) data = migrateV4(JSON.parse(v4));
-    else if (v3 !== null) data = migrateV4(migrateV3(JSON.parse(v3)));
-    else data = migrateV4(migrateV2(v2 !== null ? JSON.parse(v2) : migrateV1(JSON.parse(v1))));
-    data = migrateV5(data);
+    if (v6 !== null) {
+      data = JSON.parse(v6);
+    } else {
+      if (v5 !== null) data = JSON.parse(v5);
+      else if (v4 !== null) data = migrateV4(JSON.parse(v4));
+      else if (v3 !== null) data = migrateV4(migrateV3(JSON.parse(v3)));
+      else data = migrateV4(migrateV2(v2 !== null ? JSON.parse(v2) : migrateV1(JSON.parse(v1))));
+      data = migrateV5(data);
+    }
+    data = migrateV6(data);
     checkData(data);
     saveData(data, storage);
     return data;
@@ -899,11 +968,11 @@
   // loadData/saveData are deliberately not called load/save: an older app.js
   // must fail to start with this file instead of mixing data formats.
   const Rules = {
-    VERSION, STORAGE_KEY, V5_STORAGE_KEY, V4_STORAGE_KEY, V3_STORAGE_KEY, V2_STORAGE_KEY, V1_STORAGE_KEY,
-    AREAS, emptyData,
+    VERSION, STORAGE_KEY, V6_STORAGE_KEY, V5_STORAGE_KEY, V4_STORAGE_KEY, V3_STORAGE_KEY, V2_STORAGE_KEY, V1_STORAGE_KEY,
+    AREAS, MARKERS, emptyData,
     products, productById, logOf, productsIn, cyclesIn,
     LIMITS, routineById, routineProblem, editRoutine, setPaused,
-    deleteRoutine, addRoutine, nextMarker, coversNight,
+    deleteRoutine, addRoutine, nextMarker, markerOwner, coversNight,
     nightOf, addDays, nightsBetween, isEvening, parseNight, dateStr,
     entriesForNight, slotEntryFor, checkEntryFor, addEntry, removeEntry,
     latestStartDate, setStart, startFor, removeStart, addAnswer, removeAnswer, answersForNight,

@@ -1,8 +1,10 @@
 # Routine Tracker
 
 A small web app for the iPhone home screen that answers one question: what do I use tonight?
-It tracks a skincare routine (nightly serum, COSRX every 7 nights), a chin cream treatment and
-a 3:1 hair mask cycle. Suggestions come from what was logged. Everything is saved on the phone.
+Anyone can enter their own routines: every night, once every N nights, a cycle or a treatment,
+for the face, the chin or the hair. A new person starts with no routines. Suggestions come from
+what was logged. Everything is saved on the phone. The examples below use one person's
+routine (a nightly serum, a COSRX BHA every 7 nights, a chin cream and a 3:1 hair mask cycle).
 
 It follows the routine entered in it and doesn't replace a dermatologist.
 
@@ -25,7 +27,7 @@ The routines are saved data, not code. Each routine has a permanent `id`, a name
 | Rule | Example |
 |---|---|
 | `nightly` | Serum |
-| `interval`: once every N nights, alone | COSRX, 7 nights |
+| `interval`: once every N nights, alone (with careful mode on or off) | COSRX, 7 nights |
 | `cycle`: X of one product, then 1 of another | Hair masks: 3 moisture, then 1 repair |
 | `treatment`: N days, started manually | Chin cream, 30 days |
 
@@ -45,9 +47,17 @@ night), `check` (a checkbox, one per product each night) or `cycle`. Face and ch
 Skincare card, hair has the Haircare card. A cycle is one routine that holds both of its
 products; every other routine is one product.
 
-`DEFAULT_ROUTINES` in `rules.js` is only the starting set. It's copied into the phone's saved
-data the first time, and the saved copy is used from then on. Never change an `id`: entries,
-answers and treatments point to it.
+Nothing about anyone's products is built in. `LEGACY_ROUTINES` in `rules.js` is used only to
+read a log saved by the first versions, which didn't save their routines. Never change an
+`id`: entries, answers and treatments point to it.
+
+**Markers.** Each routine has a marker from a library of 8 shapes (`MARKERS` in `rules.js`):
+dot, ring, triangle, diamond, square, bar, plus and upside-down triangle. The colour comes from
+the area: rose for face and chin, plum for hair. No two routines share a shape; a paused routine
+keeps its own. The date strip and the legend under it use each routine's current marker, so
+changing one updates past days too. Entries of a deleted routine stay in History but have no
+marker, and its shape is free again. With all 8 taken, a new routine has no marker until one is
+freed.
 
 ## Settings
 
@@ -55,17 +65,17 @@ The gear at the top opens Settings:
 
 - **Export my log** saves everything as a `.json` file (on the iPhone, through the share
   sheet, for example to Files). There's no import yet.
-- Each routine can be **edited** (names; N nights, cycle length or treatment length),
-  **paused** or **deleted**. Its id, area and rule type don't change.
+- Each routine can be **edited** (names; N nights and careful mode, cycle length or treatment
+  length; marker), **paused** or **deleted**. Its id, area and rule type don't change. In the
+  marker picker, shapes used by other routines are faded and can't be chosen.
 - A paused routine isn't suggested, asked about or shown in Track. Its past entries stay.
   A treatment's days keep counting while it's paused.
 - A deleted routine is removed for good. Its entries stay in History.
 - Every entry saves the name, short name, area and marker it was logged with, so editing or
   deleting a routine never changes History.
 - **New routine** asks for the kind, then the area (face, chin or hair) and settings. A new
-  "once every N nights" routine asks when it was last used, like the COSRX. The short name is
-  optional. Each new routine gets the next free marker shape (one used in the log is never
-  reused).
+  "once every N nights" routine asks when it was last used. The short name is optional. The
+  first unused marker is chosen, and can be changed. Careful mode starts off.
 - Questions wait while Settings is open and appear when you go back.
 
 ## Key rules
@@ -73,7 +83,7 @@ The gear at the top opens Settings:
 - A night ends at 4:00 am. Anything logged before 4 am counts for the evening before.
 - Tonight's sheet opens only from 7 pm to 4 am. Needed questions can appear at any time.
 - The serum is suggested until 7 nights have passed since the last COSRX. Then the COSRX is
-  suggested, alone, until it's logged.
+  suggested, alone, until it's logged. (Any "once every N nights" routine works this way.)
 - Logging the COSRX too early shows a warning. For a past night, it checks before and after.
 - A skipped night is a fact. It never changes the COSRX count or forces a rest night. A missing
   entry is unknown and is never treated as a skip.
@@ -82,17 +92,22 @@ The gear at the top opens Settings:
   remember" waits 7 nights from that day. The latest definite use always counts.
 - If an older version saved "not sure" or "more than a week ago / never" when the COSRX was
   already in the log, that answer is ignored. A saved date still counts.
-- If the COSRX is due and the last 1 or 2 nights have no skincare entry, the app asks about
-  them. "Yes, or not sure" waits 7 nights from the latest of those nights.
-- After 3 or more nights in a row without a skincare entry, it doesn't ask. The last of those
-  nights counts as a possible COSRX night, so the app waits 7 nights from it.
+- **Careful mode** (on for the COSRX, off by default for new routines): when the routine is due
+  and last night has no entry in its area, the app asks "Did you use X last night?" before
+  tonight's suggestion. "No" means it tonight; "Yes, or not sure" counts last night as a
+  possible use, so it waits N nights from last night. It only ever asks about last night.
+- With careful mode off, it never asks and goes on from the last logged entry.
+- The app never assumes a product was used on a night with nothing logged, however long the
+  gap. (Older answers that covered two nights still count.)
 - The date strip shows 7 days ending today; swipe for earlier ones. Dates are always in
   English, so the app uses its own calendar instead of the phone's date field.
 - Answers to these questions aren't log entries and have no markers. They appear as notes in
-  History with Undo, and a real entry for that night replaces a last-night answer.
+  History with Undo, and a real entry for that night replaces a last-night answer. They save
+  the product's name as it was, so renaming a routine doesn't change them.
 - Track only shows what's still pending tonight. Once something is logged it leaves Track and
   appears only in History (with its time and Undo). When everything on the Skincare card is
   done, it becomes a short "All done for tonight" line; the Haircare card just disappears.
+- A new person sees an "Add a routine" card on Track, which opens New routine.
 - Track has one Skincare card: a checkbox for each chin routine, saved as soon as it's tapped, and
   tonight's face product, logged through tonight's sheet (from 7 pm). The sheet is only about
   the face. History shows both in one Skincare card, with separate markers in the strip.
@@ -103,8 +118,8 @@ The gear at the top opens Settings:
 
 ## Saved data
 
-Data is saved in the browser under `routineTracker.v6`. Logs from older versions are converted
-once, and the originals (`routineTracker.v5`, `routineTracker.v4`, `routineTracker.v3`,
+Data is saved in the browser under `routineTracker.v7`. Logs from older versions are converted
+once, and the originals (`routineTracker.v6`, `routineTracker.v5`, `routineTracker.v4`, `routineTracker.v3`,
 `routineTracker.v2` and
 `routineTracker.skincare.log`) are kept as backups. If the saved data can't be read, the app
 stops and shows a message instead of starting empty.
@@ -117,7 +132,7 @@ node tests/rules.test.js
 
 ## Releasing an update
 
-Change the version (`routine-tracker-v11`) to the next number in `index.html`, `style.css`,
+Change the version (`routine-tracker-v12`) to the next number in `index.html`, `style.css`,
 `rules.js`, `app.js` and `service-worker.js`. **Without a new version, phones keep the old
 files.** The checks fail if the versions don't match. Then push to `main`.
 

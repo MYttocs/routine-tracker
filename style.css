@@ -1,4 +1,4 @@
-/* routine-tracker-v11 (must match the version in rules.js) */
+/* routine-tracker-v12 (must match the version in rules.js) */
 
 /* Palette: iPhone-style dark mode. Colour only where it carries meaning:
    rose = skincare, plum = haircare. Cards are always neutral. */
@@ -141,9 +141,9 @@ button:focus-visible {
 
 .day:active .num { background: var(--card-raised); }
 
-/* Markers are the only colour in the strip.
-   COSRX: filled rose dot. Serum: rose ring. Chin cream: rose triangle.
-   Hair mask: plum diamond. */
+/* Markers are the only colour in the strip. Each routine has its own shape
+   from the library (see MARKERS in rules.js); the colour comes from the
+   area: rose for face and chin, plum for hair. */
 .marks {
   display: flex;
   align-items: center;
@@ -155,27 +155,37 @@ button:focus-visible {
 .mark {
   display: inline-block;
   flex: none;
+  color: var(--skin);
 }
+
+.mark.hair { color: var(--hair); }
 
 .mark.dot {
   width: 8px;
   height: 8px;
   border-radius: 50%;
-  background: var(--skin);
+  background: currentColor;
 }
 
 .mark.ring {
   width: 8px;
   height: 8px;
   border-radius: 50%;
-  border: 1.5px solid var(--skin);
+  border: 1.5px solid currentColor;
 }
 
 .mark.triangle {
   width: 9px;
   height: 8px;
   clip-path: polygon(50% 0, 100% 100%, 0 100%);
-  background: var(--skin);
+  background: currentColor;
+}
+
+.mark.triangle-down {
+  width: 9px;
+  height: 8px;
+  clip-path: polygon(0 0, 100% 0, 50% 100%);
+  background: currentColor;
 }
 
 .mark.diamond {
@@ -183,69 +193,28 @@ button:focus-visible {
   height: 6px;
   margin: 0 1px;
   transform: rotate(45deg);
-  background: var(--hair);
+  background: currentColor;
 }
 
-/* Shapes for routines added in Settings. */
 .mark.square {
   width: 7px;
   height: 7px;
-  background: var(--skin);
-}
-
-.mark.square-ring {
-  width: 8px;
-  height: 8px;
-  border: 1.5px solid var(--skin);
-}
-
-.mark.triangle-down {
-  width: 9px;
-  height: 8px;
-  clip-path: polygon(0 0, 100% 0, 50% 100%);
-  background: var(--skin);
+  background: currentColor;
 }
 
 .mark.bar {
   width: 9px;
   height: 3px;
   border-radius: 2px;
-  background: var(--skin);
+  background: currentColor;
 }
 
-.mark.diamond-ring {
-  width: 7px;
-  height: 7px;
-  margin: 0 1px;
-  transform: rotate(45deg);
-  border: 1.5px solid var(--hair);
-}
-
-.mark.square-hair {
-  width: 7px;
-  height: 7px;
-  background: var(--hair);
-}
-
-.mark.dot-hair {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--hair);
-}
-
-.mark.ring-hair {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  border: 1.5px solid var(--hair);
-}
-
-.mark.bar-hair {
+.mark.plus {
   width: 9px;
-  height: 3px;
-  border-radius: 2px;
-  background: var(--hair);
+  height: 9px;
+  background:
+    linear-gradient(currentColor, currentColor) center / 100% 2px no-repeat,
+    linear-gradient(currentColor, currentColor) center / 2px 100% no-repeat;
 }
 
 .legend {
@@ -805,3 +774,53 @@ button:active { opacity: 0.75; }
   color: var(--text-secondary);
   font-size: 13px;
 }
+
+/* Marker picker: the library at a larger size, faded when another routine
+   uses the shape. */
+.marker-choice {
+  display: grid;
+  grid-template-columns: repeat(8, 1fr);
+  gap: 6px;
+}
+
+.marker-choice button {
+  display: grid;
+  place-items: center;
+  min-height: 44px;
+  padding: 0;
+  border: 1px solid var(--divider);
+  border-radius: 12px;
+  background: none;
+}
+
+.marker-choice button .mark { zoom: 1.6; }
+
+.marker-choice button[aria-pressed="true"] {
+  border-color: var(--text);
+  background: var(--card-raised);
+}
+
+.marker-choice button:disabled {
+  opacity: 0.25;
+  cursor: default;
+}
+
+/* Careful mode's checkbox inside a form: a checkbox, not a text box. */
+.field .check input {
+  display: inline-block;
+  width: 24px;
+  height: 24px;
+  min-height: 0;
+  padding: 0;
+  border: none;
+}
+
+.field .check span {
+  display: inline;
+  margin: 0;
+  color: var(--text);
+  font-size: 16px;
+}
+
+/* The routine's marker before its name in Settings. */
+.routine-name .mark { margin-right: 8px; vertical-align: middle; }

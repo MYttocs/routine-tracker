@@ -1,6 +1,6 @@
 // Home screen: date strip, Track, History and the sheets.
 // Rules and storage live in rules.js.
-const APP_VERSION = 'routine-tracker-v11';
+const APP_VERSION = 'routine-tracker-v12';
 const R = window.Rules;
 
 const state = {
@@ -123,29 +123,30 @@ function pageStart(night) {
   return R.addDays(today(), -7 * pagesBack - 6);
 }
 
-// One marker per kind of product used. Skipped and unsure nights get none.
-function markersFor(entries) {
-  const markers = entries
-    .filter((e) => e.kind === 'used')
-    .sort(byRoutine)
-    .map((e) => R.productById(state.data, e.productId)?.marker || e.marker);
-  return [...new Set(markers.filter(Boolean))];
+// A marker: its shape from the routine, its colour from the area.
+function markEl(marker, area) {
+  return el('i', { className: `mark ${marker} ${AREA_TONES[area] || 'skin'}` });
 }
 
-function renderLegend() {
-  const labels = new Map();
-  for (const p of R.products(state.data)) {
-    // A treatment joins the legend once it's started.
-    if (p.rule.type === 'treatment' && !state.data.treatments[p.id]) continue;
-    if (!labels.has(p.marker)) {
-      // A cycle's two products share one marker, named after the cycle.
-      const nick = p.rule.type === 'cycle' ? R.routineById(state.data, p.routineId).nick : p.nick;
-      labels.set(p.marker, capitalized(nick));
-    }
+// One marker per routine used that day, with the routine's current marker,
+// so changing a marker updates past days too. Skipped and unsure nights get
+// none, and neither do entries of deleted routines (they stay in History).
+function markersFor(entries) {
+  const marks = new Map();
+  for (const e of entries.filter((x) => x.kind === 'used').sort(byRoutine)) {
+    const p = R.productById(state.data, e.productId);
+    if (p && p.marker && !marks.has(p.marker)) marks.set(p.marker, markEl(p.marker, p.area));
   }
-  document.getElementById('legend').replaceChildren(
-    ...[...labels].map(([marker, label]) => el('span', {}, [el('i', { className: `mark ${marker}` }), label]))
-  );
+  return [...marks.values()];
+}
+
+// Built from the routines that exist, with their marker and short name. A
+// treatment joins once it's started.
+function renderLegend() {
+  const items = state.data.routines
+    .filter((r) => r.marker && (r.rule.type !== 'treatment' || state.data.treatments[r.id]))
+    .map((r) => el('span', {}, [markEl(r.marker, r.area), capitalized(r.nick)]));
+  document.getElementById('legend').replaceChildren(...items);
 }
 
 // How far back the strip goes: at least 8 weeks, or to the first entry.
@@ -185,8 +186,7 @@ function renderWeek(start, now) {
     }, [
       el('span', { className: 'letter', textContent: DAY_LETTERS[d.getDay()] }),
       el('span', { className: 'num', textContent: d.getDate() }),
-      el('span', { className: 'marks' },
-        markersFor(entries).map((m) => el('i', { className: `mark ${m}` }))),
+      el('span', { className: 'marks' }, markersFor(entries)),
     ]);
     btn.classList.toggle('selected', night === selectedNight());
     btn.setAttribute('aria-label', dayTitle(night));
@@ -213,10 +213,23 @@ const CARDS = [
 
 function renderTrack() {
   const night = selectedNight();
-  const cards = night === today() ? CARDS.map((card) => trackCard(card, night)) : [];
+  const isToday = night === today();
+  const cards = isToday ? CARDS.map((card) => trackCard(card, night)) : [];
+  // Someone new starts with no routines.
+  if (isToday && !state.data.routines.length) cards.push(welcomeCard());
   const shown = cards.filter(Boolean);
   document.getElementById('track').hidden = !shown.length;
   document.getElementById('track-cards').replaceChildren(...shown);
+}
+
+function welcomeCard() {
+  return el('article', { className: 'card' }, [
+    el('p', { className: 'first', textContent: 'Add what you use, and Track will show what\'s due each night.' }),
+    el('div', { className: 'card-actions' }, actionButton('Add a routine', () => {
+      showScreen('settings');
+      showNewRoutine();
+    }, 'primary')),
+  ]);
 }
 
 function actionButton(text, onClick, style = '') {
@@ -458,19 +471,18 @@ function renderHistory() {
     setData(change());
     checkOpeningSheet();
   };
+  // They use the name saved with the answer, so renaming never changes them.
   for (const answer of R.answersForNight(state.data, night)) {
-    const product = R.productById(state.data, answer.productId);
-    if (!product) continue;
+    if (!answer.nick) continue;
     cards.push(historyCard({
-      tone: AREA_TONES[product.area], heading: 'Your answer',
-      text: answer.kind === 'no' ? `Didn't use the ${product.nick}` : `Might have used the ${product.nick}`,
+      tone: AREA_TONES[answer.area], heading: 'Your answer',
+      text: answer.kind === 'no' ? `Didn't use the ${answer.nick}` : `Might have used the ${answer.nick}`,
       undo: undoAnswer(() => R.removeAnswer(state.data, answer.id)),
     }));
   }
   for (const productId of Object.keys(state.data.starts)) {
-    const product = R.productById(state.data, productId);
     const start = R.startFor(state.data, productId);
-    if (!product || !start || start.answeredOn !== night) continue;
+    if (!start || !start.nick || start.answeredOn !== night) continue;
     // 'long-ago' is only in answers from an older version.
     const when = {
       date: start.lastUsed && dayLabel(start.lastUsed),
@@ -478,8 +490,8 @@ function renderHistory() {
       'long-ago': 'more than a week ago / never',
     };
     cards.push(historyCard({
-      tone: AREA_TONES[product.area], heading: 'Your answer',
-      text: `Last ${product.nick}: ${when[start.kind]}`,
+      tone: AREA_TONES[start.area], heading: 'Your answer',
+      text: `Last ${start.nick}: ${when[start.kind]}`,
       undo: undoAnswer(() => R.removeStart(state.data, productId)),
     }));
   }
@@ -640,17 +652,16 @@ function showStart(productId) {
   });
 }
 
-// "Did you use the COSRX last night?", only when it could change tonight.
+// Careful mode: "Did you use X last night?", only when it's due and last
+// night has nothing logged.
 function showAsk(productId, nights) {
   const product = R.productById(state.data, productId);
   const save = (kind) => () => answerAndContinue(
     R.addAnswer(state.data, { productId, nights, kind, now: new Date() })
   );
   showSheet({
-    tone: AREA_TONES[product.area], label: nights.length === 1 ? 'Last night' : `Last ${nights.length} nights`,
-    title: nights.length === 1
-      ? `Did you use the ${product.nick} last night?`
-      : `Did you use the ${product.nick} in the last ${nights.length} nights?`,
+    tone: AREA_TONES[product.area], label: 'Last night',
+    title: `Did you use the ${product.nick} last night?`,
     sub: nights.map(dayLabel).join(' and '),
     buttons: [
       { text: 'No', onClick: save('no') },
@@ -686,7 +697,6 @@ function waitingText(product, night) {
   const { possible } = R.intervalStatus(state.data, product.id, night);
   if (!possible) return '';
   const reason = {
-    gap: 'Some nights weren\'t logged',
     maybe: `You might have used the ${product.nick} since then`,
     unsure: `You don't remember when you last used the ${product.nick}`,
   }[possible.reason];
@@ -908,7 +918,7 @@ function ruleText(routine) {
   const { rule } = routine;
   switch (rule.type) {
     case 'nightly': return 'Every night';
-    case 'interval': return `Once every ${rule.nights} nights, alone`;
+    case 'interval': return `Once every ${rule.nights} nights, alone${rule.careful ? ' · Careful mode' : ''}`;
     case 'cycle': return `${rule.uses} × ${rule.repeat.name}, then 1 × ${rule.then.name}`;
     case 'treatment': return `${count(rule.days, 'day')} treatment, started by you`;
     default: return '';
@@ -925,7 +935,10 @@ function renderSettings() {
       el('h3', { textContent: AREA_NAMES[routine.area] }),
       routine.paused ? el('span', { className: 'tag', textContent: 'Paused' }) : null,
     ]),
-    el('p', { className: 'routine-name', textContent: routine.name }),
+    el('p', { className: 'routine-name' }, [
+      routine.marker ? markEl(routine.marker, routine.area) : null,
+      el('span', { textContent: routine.name }),
+    ]),
     el('p', { className: 'meta', textContent: routine.paused ? 'Paused · not shown in Track' : ruleText(routine) }),
     el('div', { className: 'card-actions inline' }, [
       actionButton('Edit', () => showEditRoutine(routine.id)),
@@ -964,6 +977,53 @@ function field(label, value, { number = false, help = '', max, placeholder = '' 
   return { node, input, read: () => (number ? Number(input.value.trim() || NaN) : input.value) };
 }
 
+// Careful mode, for "once every N nights" routines.
+function carefulField(checked) {
+  const input = el('input', { type: 'checkbox', checked });
+  const node = el('div', { className: 'field' }, [
+    el('label', { className: 'check' }, [input, el('span', { textContent: 'Careful mode' })]),
+    el('small', {
+      textContent: 'For products where doubling up would be risky, like an exfoliating acid. '
+        + 'When it\'s due and last night has nothing logged, the app first asks if you used it last night. '
+        + 'When it\'s off, it goes on from the last time you logged it.',
+    }),
+  ]);
+  return { node, input, read: () => input.checked };
+}
+
+const MARKER_NAMES = {
+  dot: 'Dot', ring: 'Ring', triangle: 'Triangle', diamond: 'Diamond',
+  square: 'Square', bar: 'Bar', plus: 'Plus', 'triangle-down': 'Upside-down triangle',
+};
+
+// The marker library as buttons, in the area's colour. Shapes used by another
+// routine can't be chosen. Read the choice from `value`.
+function markerChoice(area, current, routineId = null) {
+  const choice = { value: current };
+  const buttons = R.MARKERS.map((marker) => {
+    const owner = R.markerOwner(state.data, marker, routineId);
+    const btn = actionButton('', () => {
+      choice.value = marker;
+      buttons.forEach((b, i) => b.setAttribute('aria-pressed', String(R.MARKERS[i] === marker)));
+    }, 'marker-option');
+    btn.append(markEl(marker, area));
+    btn.disabled = Boolean(owner);
+    btn.setAttribute('aria-label', owner ? `${MARKER_NAMES[marker]}, used by ${owner.name}` : MARKER_NAMES[marker]);
+    btn.setAttribute('aria-pressed', String(marker === current));
+    return btn;
+  });
+  choice.setArea = (picked) => buttons.forEach((b, i) => b.firstChild.replaceWith(markEl(R.MARKERS[i], picked)));
+  const help = current
+    ? 'Shapes used by other routines are faded. A new marker also shows on past days.'
+    : 'All markers are in use, so this routine has none. Delete a routine you no longer use to free one.';
+  choice.node = el('div', { className: 'field' }, [
+    el('span', { textContent: 'Marker' }),
+    el('div', { className: 'marker-choice', role: 'group' }, buttons),
+    el('small', { textContent: help }),
+  ]);
+  return choice;
+}
+
 function showEditRoutine(id) {
   const routine = R.routineById(state.data, id);
   const { rule } = routine;
@@ -976,14 +1036,17 @@ function showEditRoutine(id) {
     fields.thenName = field('Then 1 of', rule.then.name, { max: L.name });
   } else {
     fields.name = field('Name', routine.name, { max: L.name });
-    fields.nick = field('Short name', routine.nick, { max: L.nick, help: 'Used in sentences, like "Last COSRX: 3 nights ago"' });
+    fields.nick = field('Short name', routine.nick, { max: L.nick, help: NICK_HELP });
     if (rule.type === 'interval') {
       fields.nights = field('Once every … nights', rule.nights, { number: true, help: `From ${L.nights[0]} to ${L.nights[1]}` });
+      fields.careful = carefulField(rule.careful);
     }
     if (rule.type === 'treatment') {
       fields.days = field('Length in days', rule.days, { number: true, help: `From ${L.days[0]} to ${L.days[1]}` });
     }
   }
+  const marker = markerChoice(routine.area, routine.marker, id);
+  fields.marker = { node: marker.node, read: () => marker.value };
 
   const save = () => {
     const changes = Object.fromEntries(Object.entries(fields).map(([key, f]) => [key, f.read()]));
@@ -1056,10 +1119,12 @@ function areaChoice(areas, onChange, start = areas[0]) {
   return choice;
 }
 
+const NICK_HELP = 'Used in sentences, like "Last peel: 3 nights ago"';
+
 const NEW_HINTS = {
   nightly: 'If it\'s the only every-night routine in its area, Track suggests it each night with Used it or Skipped. With two or more in the same area, each gets its own checkbox.',
   interval: 'On its night it replaces the every-night routines in its area. After you add it, the app asks when you last used it.',
-  cycle: 'Track shows which one is next, like the hair masks.',
+  cycle: 'Track shows which one is next, and how many you\'ve done.',
   treatment: 'It gets its own checkbox. You start it with "I\'ve started it", and day 1 is that day.',
 };
 
@@ -1069,8 +1134,11 @@ function showNewRoutineForm(type) {
   // Any area; a cycle starts on hair, everything else on the face.
   const areas = type === 'cycle' ? ['hair', 'face', 'chin'] : ['face', 'chin', 'hair'];
   let area = areas[0];
+  // The first free marker, which can be changed before saving.
+  const marker = markerChoice(area, R.nextMarker(state.data));
   const choice = areaChoice(R.AREAS, (picked) => {
     area = picked;
+    marker.setArea(area);
     sheetEl.querySelector('.sheet').dataset.tone = AREA_TONES[area];
     document.getElementById('sheet-label').textContent = `New · ${AREA_NAMES[area]}`;
   }, area);
@@ -1082,14 +1150,16 @@ function showNewRoutineForm(type) {
     fields.thenName = field('Then 1 of', '', { max: L.name, placeholder: 'Protein mask' });
   } else {
     fields.name = field('Name', '', { max: L.name });
-    fields.nick = field('Short name (optional)', '', { max: L.nick, help: 'Used in sentences, like "Last COSRX: 3 nights ago". Without one, the name is used.' });
+    fields.nick = field('Short name (optional)', '', { max: L.nick, help: `${NICK_HELP}. Without one, the name is used.` });
     if (type === 'interval') {
       fields.nights = field('Once every … nights', '', { number: true, placeholder: '7', help: `From ${L.nights[0]} to ${L.nights[1]}` });
+      fields.careful = carefulField(false);
     }
     if (type === 'treatment') {
       fields.days = field('Length in days', '', { number: true, placeholder: '30', help: `From ${L.days[0]} to ${L.days[1]}` });
     }
   }
+  fields.marker = { node: marker.node, read: () => marker.value };
   parts.push(...Object.values(fields).map((f) => f.node));
 
   const save = () => {
