@@ -1,6 +1,6 @@
 // Home screen: date strip, Track, History and the sheets.
 // Rules and storage live in rules.js.
-const APP_VERSION = 'routine-tracker-v10';
+const APP_VERSION = 'routine-tracker-v11';
 const R = window.Rules;
 
 const state = {
@@ -202,9 +202,10 @@ function renderWeek(start, now) {
 
 // ---------- Track ----------
 
-// Track is only for today: a Skincare card (face and chin) and a Haircare
-// card. In each, checkboxes come first, then each area's product for tonight,
-// then cycles.
+// Track is only for today, and only shows what's still pending: a Skincare
+// card (face and chin) and a Haircare card. In each, checkboxes come first,
+// then each area's product for tonight, then cycles. Anything logged leaves
+// Track and shows in History, with its time and Undo.
 const CARDS = [
   { tone: 'skin', heading: 'Skincare', areas: ['face', 'chin'] },
   { tone: 'hair', heading: 'Haircare', areas: ['hair'] },
@@ -243,15 +244,20 @@ function trackCard({ tone, heading, areas }, night) {
   const data = state.data;
   const checks = R.productsIn(data, 'check').filter((p) => areas.includes(p.area))
     // On the night a "once every N nights" product is used alone, the area's
-    // every-night checkboxes step aside (unless already ticked).
-    .filter((p) => p.rule.type !== 'nightly' || !R.aloneTonight(data, p.area, night)
-      || R.checkEntryFor(data, p.id, night));
+    // every-night checkboxes step aside.
+    .filter((p) => p.rule.type !== 'nightly' || !R.aloneTonight(data, p.area, night));
   const rows = [
     ...checks.map((p) => checkRow(p, night)),
     ...areas.map((area) => slotRow(area, night)),
     ...R.cyclesIn(data).filter((r) => areas.includes(r.area)).map((r) => cycleRow(r, night)),
   ].filter(Boolean);
-  if (!rows.length) return null;
+  if (!rows.length) {
+    // Everything on the Skincare card is logged: a short line instead.
+    const logged = R.entriesForNight(data, night).some((e) => areas.includes(e.area));
+    return tone === 'skin' && logged
+      ? el('p', { className: 'all-done' }, [el('span', { className: 'tick', textContent: '✓ ' }), 'All done for tonight'])
+      : null;
+  }
   return el('article', { className: `card ${tone}` }, [
     el('div', { className: 'card-head' }, el('h3', { textContent: heading })),
     ...rows,
@@ -261,13 +267,8 @@ function trackCard({ tone, heading, areas }, night) {
 // Tonight's product for an area. Logging goes through the sheet, so the
 // questions and the early warning still apply.
 function slotRow(area, night) {
-  const entry = R.slotEntryFor(state.data, area, night);
-  if (entry) {
-    return row(
-      rowText(`${AREA_NAMES[area]} · ${entryName(entry)}`),
-      el('span', { className: 'row-done', textContent: `✓ ${timeOf(entry)}` }),
-    );
-  }
+  // Logged (or skipped) tonight: it's in History now.
+  if (R.slotEntryFor(state.data, area, night)) return null;
   const product = R.slotSuggestion(state.data, area, night);
   if (!product) return null;
   const context = R.intervalsIn(state.data, area).map((p) => lastUsedText(p, night)).join(' · ');
@@ -287,10 +288,14 @@ function openSlotSheet(area) {
   else showTonight(area);
 }
 
+// A pending checkbox. It stays until it's ticked, as a reminder; once ticked
+// it moves to History. A treatment's last-day check-in stays until answered.
 function checkRow(product, night) {
-  if (product.rule.type !== 'treatment') return row(checkbox(product, night));
+  const done = Boolean(R.checkEntryFor(state.data, product.id, night));
+  if (product.rule.type !== 'treatment') return done ? null : row(checkbox(product, night));
   const t = R.treatmentStatus(state.data, product.id, night);
   if (t.state === 'finished') return null;
+  if (done && !t.checkIn) return null;
 
   if (t.state === 'pickup') {
     return row(
@@ -315,7 +320,8 @@ function checkRow(product, night) {
     ? actionButton('Undo start', () => setData(R.undoStartTreatment(state.data, product.id)), 'undo')
     : null;
 
-  return row(checkbox(product, night), undo, [
+  const main = done ? rowText(`${product.name} · ${treatmentDay(t)}`, 'Logged tonight') : checkbox(product, night);
+  return row(main, done ? null : undo, [
     t.checkIn ? el('p', { className: 'row-note', textContent: `Day ${t.days} · Time for your dermatologist check-in` }) : null,
     actions.length ? el('div', { className: 'card-actions' }, actions) : null,
   ]);

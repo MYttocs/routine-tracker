@@ -90,6 +90,9 @@ The gear at the top opens Settings:
   English, so the app uses its own calendar instead of the phone's date field.
 - Answers to these questions aren't log entries and have no markers. They appear as notes in
   History with Undo, and a real entry for that night replaces a last-night answer.
+- Track only shows what's still pending tonight. Once something is logged it leaves Track and
+  appears only in History (with its time and Undo). When everything on the Skincare card is
+  done, it becomes a short "All done for tonight" line; the Haircare card just disappears.
 - Track has one Skincare card: a checkbox for each chin routine, saved as soon as it's tapped, and
   tonight's face product, logged through tonight's sheet (from 7 pm). The sheet is only about
   the face. History shows both in one Skincare card, with separate markers in the strip.
@@ -114,7 +117,7 @@ node tests/rules.test.js
 
 ## Releasing an update
 
-Change the version (`routine-tracker-v10`) to the next number in `index.html`, `style.css`,
+Change the version (`routine-tracker-v11`) to the next number in `index.html`, `style.css`,
 `rules.js`, `app.js` and `service-worker.js`. **Without a new version, phones keep the old
 files.** The checks fail if the versions don't match. Then push to `main`.
 

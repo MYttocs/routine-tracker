@@ -1,4 +1,4 @@
-/* routine-tracker-v10 (must match the version in rules.js) */
+/* routine-tracker-v11 (must match the version in rules.js) */
 
 /* Palette: iPhone-style dark mode. Colour only where it carries meaning:
    rose = skincare, plum = haircare. Cards are always neutral. */
@@ -700,6 +700,18 @@ button:focus-visible {
 }
 
 button:active { opacity: 0.75; }
+
+/* "All done for tonight" in place of a finished Skincare card. */
+.all-done {
+  margin: 0;
+  padding: 14px 20px;
+  border-radius: 20px;
+  background: var(--card);
+  color: var(--text-secondary);
+  font-size: 15px;
+}
+
+.all-done .tick { color: var(--skin); font-weight: 600; }
 
 /* ---------- Settings ---------- */
 
