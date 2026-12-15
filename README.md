@@ -134,7 +134,7 @@ node tests/rules.test.js
 
 ## Releasing an update
 
-Change the version (`routine-tracker-v13`) to the next number in `index.html`, `style.css`,
+Change the version (`routine-tracker-v14`) to the next number in `index.html`, `style.css`,
 `rules.js`, `app.js` and `service-worker.js`. **Without a new version, phones keep the old
 files.** The checks fail if the versions don't match. Then push to `main`.
 

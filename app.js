@@ -1,6 +1,6 @@
 // Home screen: date strip, Track, History and the sheets.
 // Rules and storage live in rules.js.
-const APP_VERSION = 'routine-tracker-v13';
+const APP_VERSION = 'routine-tracker-v14';
 const R = window.Rules;
 
 const state = {
@@ -1095,12 +1095,12 @@ function showEditRoutine(id) {
   const L = R.LIMITS;
   const fields = {};
   if (rule.type === 'cycle') {
-    fields.name = field('Name', routine.name, { max: L.name });
+    fields.name = field('Name', routine.name, { max: L.name, help: NAME_HELP });
     fields.repeatName = field('Product used in a row', rule.repeat.name, { max: L.name });
     fields.uses = field('How many in a row', rule.uses, { number: true, help: `From ${L.uses[0]} to ${L.uses[1]}` });
     fields.thenName = field('Then 1 of', rule.then.name, { max: L.name });
   } else {
-    fields.name = field('Name', routine.name, { max: L.name });
+    fields.name = field('Name', routine.name, { max: L.name, help: NAME_HELP });
     fields.nick = field('Short name', routine.nick, { max: L.nick, help: NICK_HELP });
     if (rule.type === 'interval') {
       fields.nights = field('Once every … nights', rule.nights, { number: true, help: `From ${L.nights[0]} to ${L.nights[1]}` });
@@ -1190,6 +1190,7 @@ function areaChoice(areas, onChange, start = areas[0]) {
   return choice;
 }
 
+const NAME_HELP = 'Just the product name. Don\'t add health details.';
 const NICK_HELP = 'Used in sentences, like "Last peel: 3 nights ago"';
 
 const NEW_HINTS = {
@@ -1215,12 +1216,12 @@ function showNewRoutineForm(type) {
   }, area);
   const parts = [choice.node];
   if (type === 'cycle') {
-    fields.name = field('Name', '', { max: L.name, placeholder: 'Hair masks' });
+    fields.name = field('Name', '', { max: L.name, placeholder: 'Hair masks', help: NAME_HELP });
     fields.repeatName = field('Product used in a row', '', { max: L.name, placeholder: 'Moisture mask' });
     fields.uses = field('How many in a row', '', { number: true, placeholder: '3', help: `From ${L.uses[0]} to ${L.uses[1]}` });
     fields.thenName = field('Then 1 of', '', { max: L.name, placeholder: 'Protein mask' });
   } else {
-    fields.name = field('Name', '', { max: L.name });
+    fields.name = field('Name', '', { max: L.name, help: NAME_HELP });
     fields.nick = field('Short name (optional)', '', { max: L.nick, help: `${NICK_HELP}. Without one, the name is used.` });
     if (type === 'interval') {
       fields.nights = field('Once every … nights', '', { number: true, placeholder: '7', help: `From ${L.nights[0]} to ${L.nights[1]}` });

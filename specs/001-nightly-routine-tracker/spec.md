@@ -278,7 +278,8 @@ The person saves everything as a file, for example to keep a copy before changin
 **Data**
 
 - **FR-020**: The app MUST store only routine names, routine settings, log dates and times, and
-  the person's answers; nothing medical (Constitution V).
+  the person's answers; nothing medical (Constitution V). Since names are typed freely, the Name
+  field MUST say "Just the product name. Don't add health details."
 - **FR-021**: Everything MUST be saved on the phone and work offline.
 - **FR-022**: People MUST be able to export everything as a file.
 - **FR-023**: Every update MUST keep the existing log and keep a backup of the older copy.
