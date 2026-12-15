@@ -6,7 +6,7 @@
 (function (root) {
   // Must match the version in index.html, app.js, style.css and
   // service-worker.js, so old and new files never run together.
-  const VERSION = 'routine-tracker-v14';
+  const VERSION = 'routine-tracker-v15';
 
   // A "night" runs from 4:00 am to 3:59 am the next day, so logging at
   // 3 am after a late night still counts for the evening before.
@@ -43,7 +43,8 @@
   //                                              careful: ask about last night
   //   { type: 'cycle', uses, repeat, then }      X of `repeat`, then 1 of `then`;
   //                                              each is { id, name, nick }
-  //   { type: 'treatment', days }                N days, started manually
+  //   { type: 'treatment', days }                N days from a start date the
+  //                                              person chooses (see treatments)
   //
   // A new person starts with no routines. These are the routines that the
   // first versions of the app had built in, before routines could be edited.
@@ -560,14 +561,29 @@
     return productsIn(data, 'slot', area).filter((p) => p.rule.type === 'interval');
   }
 
+  // The night a "once every N nights" product became due: N nights after the
+  // later of its last confirmed use and its last possible use.
+  function dueSince(data, productId, night) {
+    const { nights } = productById(data, productId).rule;
+    const { lastUsed } = intervalStatus(data, productId, night);
+    const possible = lastPossibleUse(data, productId, night);
+    const base = [lastUsed, possible && possible.night].filter(Boolean).sort().pop();
+    return base ? addDays(base, nights) : night;
+  }
+
   // The product to suggest for an area's slot: a due "once every N nights"
-  // product, otherwise the area's every-night one (if it has just one). While
+  // product, otherwise the area's every-night one (if it has just one). With
+  // several due, the one waiting longest past its due night, and the one
+  // added first if they're tied; the others come on the next nights. While
   // anything is unknown, it stays with the every-night one. Null if none.
   function slotSuggestion(data, area, night) {
     const slot = productsIn(data, 'slot', area);
-    return slot.find((p) => p.rule.type === 'interval' && intervalStatus(data, p.id, night).due)
-      || slot.find((p) => p.rule.type === 'nightly')
-      || null;
+    const due = slot.filter((p) => p.rule.type === 'interval' && intervalStatus(data, p.id, night).due);
+    const first = due.reduce((best, p) => {
+      if (!best) return p;
+      return dueSince(data, p.id, night) < dueSince(data, best.id, night) ? p : best;
+    }, null);
+    return first || slot.find((p) => p.rule.type === 'nightly') || null;
   }
 
   // True when a "once every N nights" product is (or was) used alone in the
@@ -1006,7 +1022,7 @@
     nightOf, addDays, nightsBetween, isEvening, parseNight, dateStr,
     entriesForNight, slotEntryFor, checkEntryFor, addEntry, removeEntry,
     latestStartDate, setStart, startFor, removeStart, addAnswer, removeAnswer, answersForNight,
-    confirmedUses, intervalStatus, intervalsIn, slotSuggestion, aloneTonight, slotAreas, openingSheet, nearbyUse,
+    confirmedUses, intervalStatus, dueSince, intervalsIn, slotSuggestion, aloneTonight, slotAreas, openingSheet, nearbyUse,
     treatmentStatus, treatmentCovers, startTreatment, canUndoStart, undoStartTreatment,
     keepTreatmentGoing, finishTreatment, setTreatmentStart, START_AHEAD_DAYS,
     cycleStatus, loadData, saveData,

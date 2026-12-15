@@ -1,6 +1,6 @@
 // Home screen: date strip, Track, History and the sheets.
 // Rules and storage live in rules.js.
-const APP_VERSION = 'routine-tracker-v14';
+const APP_VERSION = 'routine-tracker-v15';
 const R = window.Rules;
 
 const state = {
@@ -316,7 +316,7 @@ function checkRow(product, night) {
       rowText(`${product.name} · Not started`),
       null,
       el('div', { className: 'card-actions' }, [
-        actionButton('Start today', () => setData(R.startTreatment(state.data, product.id, new Date())), 'primary'),
+        actionButton('Start today', () => setData(R.startTreatment(state.data, product.id, new Date()))),
         actionButton('Choose a start date', () => showTreatmentStart(product)),
       ]),
     );

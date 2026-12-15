@@ -1021,6 +1021,39 @@ test('a new treatment can be added with its start date', () => {
     && Object.keys(R.addRoutine(R.emptyData(), { type: 'treatment', area: 'face', name: 'Cream', days: 14 }).data.treatments).length, 0);
 });
 
+console.log('Two "alone" routines due in one area');
+// A face peel every N nights, added after the COSRX, careful mode off.
+const withPeel = (nights, d = mine()) => R.addRoutine(d, { type: 'interval', area: 'face', name: 'Peel', nights }).data;
+const peelId = (d) => d.routines.find((r) => r.name === 'Peel').id;
+test('the one waiting longest past its due night is suggested', () => {
+  let d = withPeel(10);
+  d = log([[1, 'cosrx'], ...serum(2, 8)], log([[-5, peelId(d)]], d)); // peel due Dec 5, COSRX due Dec 8
+  assert.equal(R.slotSuggestion(d, 'face', night(9)).id, peelId(d));
+});
+test('tied: the one added first is suggested', () => {
+  let d = withPeel(8);
+  d = log([[0, peelId(d)], [1, 'cosrx'], ...serum(2, 8)], d); // both due Dec 8
+  assert.equal(R.dueSince(d, 'cosrx', night(9)), R.dueSince(d, peelId(d), night(9)));
+  assert.equal(R.slotSuggestion(d, 'face', night(9)).id, 'cosrx');
+});
+test('a later possible use ("not sure") counts from that night', () => {
+  let d = withPeel(10);
+  d = R.setStart(d, { productId: peelId(d), kind: 'unsure', now: at(-2, 12) }); // counts from Nov 28 → due Dec 8
+  d = log([[-1, 'cosrx'], ...serum(0, 8)], d); // COSRX last Nov 30 → due Dec 7
+  assert.equal(R.dueSince(d, peelId(d), night(9)), night(8));
+  assert.equal(R.slotSuggestion(d, 'face', night(9)).id, 'cosrx');
+});
+test('the other one is suggested the next night', () => {
+  let d = withPeel(10);
+  d = log([[1, 'cosrx'], ...serum(2, 8)], log([[-5, peelId(d)]], d));
+  d = log([[9, peelId(d)]], d);
+  assert.equal(R.slotSuggestion(d, 'face', night(10)).id, 'cosrx');
+});
+test('one due routine is suggested as before', () => {
+  const d = log([[1, 'cosrx'], ...serum(2, 8)]);
+  assert.equal(R.slotSuggestion(d, 'face', night(9)).id, 'cosrx');
+});
+
 console.log('Updates');
 test('every app file has the same version', () => {
   for (const file of ['index.html', 'style.css', 'rules.js', 'app.js', 'service-worker.js']) {

@@ -38,7 +38,9 @@ Any rule type works in any area, and areas never affect each other. In each area
   area, each gets its own checkbox.
 - **Once every N nights, alone**: shares tonight's sheet with the area's every-night product
   and replaces it on its night. When the area's every-night routines are checkboxes, they step
-  aside that night (unless already ticked). Its questions only look at its own area.
+  aside that night (unless already ticked). Its questions only look at its own area. When two
+  or more are due in one area, the one waiting longest past its due night comes first (the one
+  added first if tied); the others come on the next nights.
 - **Cycle**: a "Next:" row with + to log it, whenever it's used. Several can run at once.
 - **Treatment**: its own checkbox from its start date, with the day count. Before that, Track
   offers "Start today" or "Choose a start date" (a past day, today or up to a year ahead).
@@ -134,7 +136,7 @@ node tests/rules.test.js
 
 ## Releasing an update
 
-Change the version (`routine-tracker-v14`) to the next number in `index.html`, `style.css`,
+Change the version (`routine-tracker-v15`) to the next number in `index.html`, `style.css`,
 `rules.js`, `app.js` and `service-worker.js`. **Without a new version, phones keep the old
 files.** The checks fail if the versions don't match. Then push to `main`.
 
