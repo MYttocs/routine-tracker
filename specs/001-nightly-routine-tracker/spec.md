@@ -20,6 +20,14 @@ or short treatments. The owner's routines appear only as an example:
 | A cycle: X of one product, then 1 of another | Hair masks: 3 moisture masks, then 1 repair mask |
 | A treatment of N days from a start date | A chin cream, 30 days |
 
+## Clarifications
+
+### Session 2026-12-15
+
+- Q: When two "once every N nights, alone" routines in the same area are due on the same night,
+  which one should the app suggest? → A: The one that has been waiting longest past its due
+  night; the other comes the next night.
+
 ## User Scenarios & Testing *(mandatory)*
 
 ### User Story 1 - See and log tonight's product (Priority: P1)
@@ -212,6 +220,8 @@ The person saves everything as a file, for example to keep a copy before changin
   real entry and asks only about last night, and only in careful mode when the routine is due.
 - **Two or more every-night routines in one area**: each gets its own checkbox instead of the
   "Used it" sheet. On a "once every N nights" night, they step aside unless already ticked.
+- **Two "alone" routines due on the same night in one area**: only one is suggested, the one
+  waiting longest past its due night (FR-003). The other is suggested the next night.
 - **Areas are independent**: a routine on the chin never changes what is suggested for the face.
   Face and chin show together in one Skincare card, each with its own row.
 - **Night boundary**: anything logged before 4 am counts for the night before. Tonight's sheet
@@ -234,7 +244,9 @@ The person saves everything as a file, for example to keep a copy before changin
 - **FR-002**: An area with one every-night routine MUST log it with one tap: "Used it", "Skipped /
   rest night" or "Used something else".
 - **FR-003**: A "once every N nights, alone" routine MUST replace its area's every-night product
-  on its night, and stay suggested each night until logged.
+  on its night, and stay suggested each night until logged. When two or more are due in the same
+  area, the app MUST suggest the one that has been waiting longest past its due night (the one
+  added first if they're tied); the others stay due for the next night.
 - **FR-004**: Logging a "once every N nights" routine early MUST show a warning with the safer
   choice as the main button.
 - **FR-005**: "Skipped" MUST be saved as a fact; a missing entry MUST be treated as unknown
