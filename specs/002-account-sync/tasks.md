@@ -47,7 +47,7 @@ test tasks.
 - [x] T016 Version v16 in index.html, style.css, rules.js, app.js, sync.js and service-worker.js (add sync.js to the file set); update the version test in tests/rules.test.js
 - [x] T017 [P] README: files table, account and sync section, import; spec 001's saved-data contract notes v8 in README.md and specs/001-nightly-routine-tracker/contracts/saved-data.md
 - [x] T018 Browser test at iPhone size with the fake database: import, sign in, offline log, sync, undo across devices, sign out; no page errors
-- [ ] T019 Run the automated checks, push to `main`, check the live files on Vercel and GitHub Pages match
+- [x] T019 Run the automated checks, push to `main`, check the live files on Vercel and GitHub Pages match
 
 ## Dependencies
 
