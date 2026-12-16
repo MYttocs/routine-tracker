@@ -1,7 +1,8 @@
 // Home screen: date strip, Track, History and the sheets.
 // Rules and storage live in rules.js.
-const APP_VERSION = 'routine-tracker-v15';
+const APP_VERSION = 'routine-tracker-v16';
 const R = window.Rules;
+const S = window.Sync;
 
 const state = {
   data: null,
@@ -59,6 +60,14 @@ function setData(data) {
     console.error(err);
     alert('Could not save on this phone. The change is shown but may be lost when the app closes.');
   }
+  render();
+  S.changed();
+}
+
+// Changes brought in from the account (made on another device).
+function setDataFromAccount(data) {
+  state.data = data;
+  R.saveData(data);
   render();
 }
 
@@ -1019,6 +1028,201 @@ function renderSettings() {
   ]));
   if (!cards.length) cards.push(el('p', { className: 'empty', textContent: 'No routines.' }));
   document.getElementById('routine-cards').replaceChildren(...cards);
+  renderAccount();
+}
+
+// ---------- Account ----------
+// Optional: without an account everything stays on this phone.
+
+const ACCOUNT_STATUS = {
+  saving: 'Saving online…',
+  saved: 'Everything is saved online.',
+  waiting: 'Not saved online yet. It will be saved when you\'re connected.',
+  'signed-out': 'Sign in again to keep saving online.',
+};
+
+function renderAccount() {
+  const card = document.getElementById('account-card');
+  const signedIn = S.session();
+  if (!signedIn) {
+    card.replaceChildren(
+      el('p', { className: 'first', textContent: 'Optional. Sign in with your email to keep your log safe online and use it on another device.' }),
+      el('div', { className: 'card-actions' }, actionButton('Sign in', () => showSignIn())),
+    );
+    return;
+  }
+  const { kind } = S.status();
+  card.replaceChildren(
+    el('p', { className: 'first', textContent: `Signed in as ${signedIn.email}` }),
+    el('p', { className: 'meta', id: 'account-status', textContent: ACCOUNT_STATUS[kind] || '' }),
+    el('div', { className: 'card-actions' }, [
+      kind === 'signed-out' ? actionButton('Sign in again', () => showSignIn(signedIn.email)) : null,
+      actionButton('Sign out', showSignOut),
+    ]),
+  );
+}
+
+// A short line under the fields of a sheet, for "Sending…" and problems.
+function sheetMessage() {
+  return el('p', { className: 'sheet-message', role: 'status' });
+}
+
+function setSheetBusy(busy) {
+  document.querySelectorAll('#sheet-actions button').forEach((b) => { b.disabled = busy; });
+}
+
+function showSignIn(email = '') {
+  const address = field('Email', email);
+  Object.assign(address.input, { type: 'email', autocapitalize: 'none', autocomplete: 'email', inputMode: 'email' });
+  address.input.spellcheck = false;
+  const message = sheetMessage();
+  const send = async () => {
+    const value = address.input.value.trim();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)) {
+      message.textContent = 'Type your email address.';
+      return;
+    }
+    message.textContent = 'Sending…';
+    setSheetBusy(true);
+    try {
+      await S.sendCode(value);
+      showCode(value);
+    } catch (err) {
+      message.textContent = err.message;
+      setSheetBusy(false);
+    }
+  };
+  address.input.addEventListener('keydown', (e) => { if (e.key === 'Enter') send(); });
+  showSheet({
+    label: 'Account',
+    title: 'Sign in',
+    sub: 'We\'ll email you a code to type here. No password needed. If you don\'t have an account yet, this makes one.',
+    extra: [address.node, message],
+    buttons: [
+      { text: 'Send code', style: 'primary', onClick: send },
+      { text: 'Cancel', style: 'quiet', onClick: closeSheet },
+    ],
+  });
+}
+
+function showCode(email) {
+  const code = field('Code from the email', '', { number: true });
+  code.input.autocomplete = 'one-time-code';
+  code.input.maxLength = 10;
+  const message = sheetMessage();
+  const check = async () => {
+    const value = code.input.value.replace(/\s/g, '');
+    if (!/^\d{6,10}$/.test(value)) {
+      message.textContent = 'Type the code from the email.';
+      return;
+    }
+    message.textContent = 'Checking…';
+    setSheetBusy(true);
+    try {
+      await S.verifyCode(email, value);
+      closeSheet();
+      renderAccount();
+      S.syncNow();
+    } catch (err) {
+      message.textContent = err.message;
+      setSheetBusy(false);
+    }
+  };
+  code.input.addEventListener('keydown', (e) => { if (e.key === 'Enter') check(); });
+  showSheet({
+    label: 'Account',
+    title: 'Check your email',
+    sub: `We sent a code to ${email}. It can take a minute to arrive.`,
+    extra: [code.node, message],
+    buttons: [
+      { text: 'Sign in', style: 'primary', onClick: check },
+      { text: 'Send a new code', onClick: () => showSignIn(email) },
+      { text: 'Cancel', style: 'quiet', onClick: closeSheet },
+    ],
+  });
+}
+
+async function showSignOut() {
+  await S.syncNow();
+  const waiting = S.waitingCount();
+  showSheet({
+    label: 'Account',
+    title: 'Sign out?',
+    sub: 'Your log will be removed from this phone. It stays in your account and comes back when you sign in again.',
+    hint: waiting
+      ? `${waiting} ${waiting === 1 ? 'change isn\'t' : 'changes aren\'t'} saved online yet and would be lost. Connect to the internet and open the app again to save ${waiting === 1 ? 'it' : 'them'} first.`
+      : '',
+    buttons: [
+      { text: 'Sign out', style: 'danger', onClick: signOut },
+      { text: 'Cancel', style: 'quiet', onClick: closeSheet },
+    ],
+  });
+}
+
+async function signOut() {
+  closeSheet();
+  await S.signOut();
+  state.data = R.loadData();
+  state.selected = null;
+  render();
+}
+
+// ---------- Import a log ----------
+
+function countText(added) {
+  const parts = [
+    [added.routines, 'routine', 'routines'],
+    [added.entries, 'log entry', 'log entries'],
+    [added.answers, 'answer', 'answers'],
+    [added.treatments, 'treatment date', 'treatment dates'],
+    [added.starts, '"last used" date', '"last used" dates'],
+  ].filter(([n]) => n > 0).map(([n, one, many]) => `${n} ${n === 1 ? one : many}`);
+  if (parts.length < 2) return parts.join('');
+  return `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}`;
+}
+
+async function importLog(file) {
+  const status = document.getElementById('export-status');
+  let text;
+  try {
+    text = await file.text();
+  } catch (err) {
+    showNotice('Import a log', 'This file couldn\'t be opened. Nothing was changed.');
+    return;
+  }
+  let result;
+  try {
+    result = R.importData(state.data, text);
+  } catch (err) {
+    showNotice('Import a log', err.message);
+    return;
+  }
+  const what = countText(result.added);
+  if (!what) {
+    showNotice('Import a log', 'Everything in this file is already in the app.');
+    return;
+  }
+  showSheet({
+    label: 'Import a log',
+    title: `Add ${what}?`,
+    sub: 'Nothing already in the app will change.',
+    buttons: [
+      {
+        text: 'Add them',
+        style: 'primary',
+        onClick: () => {
+          closeSheet();
+          try {
+            setData(R.importData(state.data, text).data);
+            status.textContent = `Added ${what}.`;
+          } catch (err) {
+            showNotice('Import a log', err.message);
+          }
+        },
+      },
+      { text: 'Cancel', style: 'quiet', onClick: closeSheet },
+    ],
+  });
 }
 
 // A labelled text or number field for the edit and new routine sheets.
@@ -1364,6 +1568,13 @@ function startApp() {
     checkOpeningSheet();
   });
   document.getElementById('export-log').addEventListener('click', exportLog);
+  const importFile = document.getElementById('import-file');
+  document.getElementById('import-log').addEventListener('click', () => importFile.click());
+  importFile.addEventListener('change', () => {
+    const [file] = importFile.files;
+    importFile.value = '';
+    if (file) importLog(file);
+  });
   document.getElementById('new-routine').addEventListener('click', showNewRoutine);
 
   // Coming back to the app counts as opening it: move "today" forward if it's
@@ -1375,13 +1586,20 @@ function startApp() {
     if (isSheetOpen() && sheetDay !== today()) closeSheet();
     render();
     checkOpeningSheet();
+    S.syncNow();
   });
 
   render();
   checkOpeningSheet();
+  S.start({
+    getData: () => state.data,
+    setData: setDataFromAccount,
+    onStatus: () => { if (state.screen === 'settings') renderAccount(); },
+  });
 }
 
-if (document.documentElement.dataset.version !== APP_VERSION || !R || R.VERSION !== APP_VERSION) {
+if (document.documentElement.dataset.version !== APP_VERSION || !R || R.VERSION !== APP_VERSION
+  || !S || S.VERSION !== APP_VERSION) {
   showProblem('Almost updated',
     'Some of the new files haven\'t arrived yet. Connect to the internet and try again. Your log is safe.');
 } else if (loadSaved()) {

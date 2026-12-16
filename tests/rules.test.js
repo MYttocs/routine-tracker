@@ -21,7 +21,7 @@ function test(name, fn) {
 const at = (day, hour, min = 0) => new Date(2026, 11, day, hour, min);
 const night = (day) => R.dateStr(new Date(2026, 11, day));
 
-// The app starts with no routines. Most tests use Carla's routines as an
+// The app starts with no routines. Most tests use the owner's routines as an
 // example: they're one person's data, not something built into the app.
 const MINE = [
   { id: 'serum', name: 'Dr. Reju-All Advanced Retino-Mela serum', nick: 'serum',
@@ -442,6 +442,7 @@ const fakeStorage = (store = {}) => ({
   store,
   getItem: (k) => (k in store ? store[k] : null),
   setItem: (k, v) => { store[k] = v; },
+  removeItem: (k) => { delete store[k]; },
 });
 const v2Entry = (id, day, routine, kind, slot, product, addedLater = false) =>
   ({ id, night: night(day), routine, kind, slot, product, loggedAt: at(day, 22).toISOString(), addedLater });
@@ -558,14 +559,15 @@ const v3Text = JSON.stringify(v3Data);
 test('version 3 data is converted with every entry and answer, and kept as a backup', () => {
   const s = fakeStorage({ [R.V3_STORAGE_KEY]: v3Text });
   const d = R.loadData(s);
-  assert.equal(d.version, 7);
+  assert.equal(d.version, 8);
   const names = { skin: 'slot', treatment: 'check', hair: 'cycle' };
   assert.deepEqual(d.entries.map(({ nick, area, marker, ...e }) => e), v3Data.entries.map((e) => ({ ...e, routine: names[e.routine] })));
-  assert.deepEqual(d.entries.map((e) => [e.productId, e.nick, e.area, e.marker]), [
-    ['cosrx', 'COSRX', 'face', 'dot'], ['serum', 'serum', 'face', 'ring'], ['chin-cream', 'chin cream', 'chin', 'triangle'],
-    ['mask-moisture', 'avocado mask', 'hair', 'diamond'], [null, null, 'face', null],
-    ['mask-moisture', 'avocado mask', 'hair', 'diamond'], ['mask-moisture', 'avocado mask', 'hair', 'diamond'],
+  assert.deepEqual(d.entries.map((e) => [e.productId, e.nick, e.area]), [
+    ['cosrx', 'COSRX', 'face'], ['serum', 'serum', 'face'], ['chin-cream', 'chin cream', 'chin'],
+    ['mask-moisture', 'avocado mask', 'hair'], [null, null, 'face'],
+    ['mask-moisture', 'avocado mask', 'hair'], ['mask-moisture', 'avocado mask', 'hair'],
   ]);
+  assert.ok(d.entries.every((e) => !('marker' in e)));
   assert.deepEqual(d.starts, { cosrx: { ...v3Data.starts.cosrx, nick: 'COSRX', area: 'face' } });
   assert.deepEqual(d.answers, v3Data.answers.map((a) => ({ ...a, product: 'COSRX BHA Blackhead Power Liquid', nick: 'COSRX', area: 'face' })));
   assert.deepEqual(d.treatments, v3Data.treatments);
@@ -767,8 +769,8 @@ test('a deleted routine leaves its entries and names in the log', () => {
   let d = log([[1, 'cosrx'], [2, 'serum']], start());
   d = R.deleteRoutine(d, 'cosrx');
   assert.equal(R.productById(d, 'cosrx'), null);
-  assert.deepEqual(d.entries.map((e) => [e.product, e.nick, e.marker]),
-    [['COSRX BHA Blackhead Power Liquid', 'COSRX', 'dot'], ['Dr. Reju-All Advanced Retino-Mela serum', 'serum', 'ring']]);
+  assert.deepEqual(d.entries.map((e) => [e.product, e.nick]),
+    [['COSRX BHA Blackhead Power Liquid', 'COSRX'], ['Dr. Reju-All Advanced Retino-Mela serum', 'serum']]);
   assert.equal(suggested(d, 20), 'serum');
   assert.equal(R.openingSheet(d, at(20, 21)).kind, 'tonight');
   const s = fakeStorage();
@@ -1054,9 +1056,193 @@ test('one due routine is suggested as before', () => {
   assert.equal(R.slotSuggestion(d, 'face', night(9)).id, 'cosrx');
 });
 
+console.log('Saved data version 8');
+test('version 7 data loses the entry markers, and v7 is kept as a backup', () => {
+  const v7 = { ...log([[1, 'cosrx'], [2, 'serum']], start()), version: 7 };
+  v7.entries = v7.entries.map((e) => ({ ...e, marker: 'dot' }));
+  const text = JSON.stringify(v7);
+  const s = fakeStorage({ [R.V7_STORAGE_KEY]: text });
+  const d = R.loadData(s);
+  assert.equal(d.version, 8);
+  assert.ok(d.entries.every((e) => !('marker' in e)));
+  assert.deepEqual(d.entries.map((e) => e.productId), ['cosrx', 'serum']);
+  assert.equal(s.store[R.V7_STORAGE_KEY], text);
+  assert.deepEqual(R.loadData(s), d);
+});
+test('new entries have no marker', () => {
+  const d = log([[1, 'cosrx']]);
+  assert.ok(!('marker' in d.entries[0]));
+});
+test('clearing removes the log and every backup, and starts empty', () => {
+  const s = fakeStorage({ [R.V7_STORAGE_KEY]: JSON.stringify({ ...mine(), version: 7 }), [R.V2_STORAGE_KEY]: v2Log });
+  R.loadData(s);
+  R.clearData(s);
+  assert.deepEqual(R.loadData(s), R.emptyData());
+  assert.equal(s.store[R.V7_STORAGE_KEY], undefined);
+  assert.equal(s.store[R.V2_STORAGE_KEY], undefined);
+});
+
+console.log('Import a log');
+const exportOf = (data) => JSON.stringify({ app: 'Routine Tracker', exportedAt: '2026-12-15T10:00:00.000Z', data });
+test('importing into an empty app brings everything', () => {
+  const mineData = log([[1, 'cosrx'], [2, 'serum'], [3, 'mask-moisture']], start());
+  const withAnswer = R.addAnswer(mineData, { productId: 'cosrx', nights: [night(8)], kind: 'no', now: at(9, 21) });
+  const full = R.startTreatment(withAnswer, 'chin-cream', at(4, 21));
+  const { data, added } = R.importData(R.emptyData(), exportOf(full));
+  assert.deepEqual(data, full);
+  assert.deepEqual(added, { routines: 4, entries: 3, answers: 1, starts: 1, treatments: 1 });
+});
+test('importing adds only what is new and changes nothing else', () => {
+  const old = log([[1, 'cosrx'], [2, 'serum']], start());
+  const now = log([[3, 'serum']], R.editRoutine(old, 'serum', { name: 'Renamed serum' }));
+  const { data, added } = R.importData(now, exportOf(old));
+  assert.deepEqual(added, { routines: 0, entries: 0, answers: 0, starts: 0, treatments: 0 });
+  assert.deepEqual(data, now);
+  const more = log([[4, 'serum']], old);
+  const merged = R.importData(now, exportOf(more));
+  assert.equal(merged.added.entries, 1);
+  assert.equal(merged.data.routines.find((r) => r.id === 'serum').name, 'Renamed serum');
+  assert.equal(merged.data.entries.length, 4);
+});
+test('importing the same file twice changes nothing the second time', () => {
+  const file = exportOf(log([[1, 'cosrx']], start()));
+  const once = R.importData(R.emptyData(), file).data;
+  const twice = R.importData(once, file);
+  assert.deepEqual(twice.data, once);
+  assert.equal(Object.values(twice.added).reduce((a, b) => a + b), 0);
+});
+test('an imported routine whose marker is taken gets the next free one', () => {
+  const here = R.addRoutine(R.emptyData(), { type: 'nightly', area: 'face', name: 'Toner', marker: 'ring' }).data;
+  const { data } = R.importData(here, exportOf(mine()));
+  const serum = data.routines.find((r) => r.id === 'serum');
+  assert.notEqual(serum.marker, 'ring');
+  assert.equal(new Set(data.routines.map((r) => r.marker)).size, data.routines.length);
+});
+test('older exports (version 7, with markers on entries) import', () => {
+  const v7 = { ...log([[1, 'cosrx']], start()), version: 7 };
+  v7.entries = v7.entries.map((e) => ({ ...e, marker: 'dot' }));
+  const { data } = R.importData(R.emptyData(), exportOf(v7));
+  assert.equal(data.version, 8);
+  assert.ok(!('marker' in data.entries[0]));
+});
+test('a file that is not an export, or is damaged, changes nothing', () => {
+  for (const text of ['{oops', '[]', JSON.stringify({ app: 'Other', data: mine() }),
+    JSON.stringify({ app: 'Routine Tracker', data: { version: 99 } }),
+    exportOf({ ...mine(), routines: 'nope' })]) {
+    assert.throws(() => R.importData(mine(), text), /Nothing was changed/);
+  }
+});
+
+console.log('Saving online (sync logic)');
+const S = require('../sync.js');
+const synced = (data) => {
+  // A state where everything in data is already saved online.
+  let st = S.findChanges(data, S.emptyState('u1'), new Date('2026-12-15T10:00:00Z'));
+  for (const t of S.TABLES) st = S.markPushed(st, t, st.pending[t]);
+  return st;
+};
+const asRow = (data, st, table, id, at, extra = {}) => {
+  const s2 = { ...st, pending: { ...st.pending, [table]: { [id]: { at, json: JSON.stringify(S.normalize(table, S.itemsOf(data)[table][id], id)) } } } };
+  return { ...S.rowsToPush(data, s2, table, 'u1')[0], ...extra };
+};
+test('every item survives the trip to a row and back', () => {
+  let d = log([[1, 'cosrx'], [2, 'skipped'], [3, 'mask-moisture']], start());
+  d = R.addAnswer(d, { productId: 'cosrx', nights: [night(8)], kind: 'maybe', now: at(9, 21) });
+  d = R.startTreatment(d, 'chin-cream', at(4, 21));
+  const st = S.findChanges(d, S.emptyState('u1'));
+  for (const t of S.TABLES) {
+    const rows = S.rowsToPush(d, st, t, 'u1');
+    assert.equal(rows.length, Object.keys(S.itemsOf(d)[t]).length, t);
+    const back = S.applyRows(R.emptyData(), S.emptyState('u1'), t, rows.map((r) => ({ ...r, synced_at: 'x' })));
+    assert.deepEqual(S.itemsOf(back.data)[t], S.itemsOf(d)[t], t);
+  }
+});
+test('rows carry no marker on entries and nothing outside the table columns', () => {
+  const d = log([[1, 'cosrx']], start());
+  const [row] = S.rowsToPush(d, S.findChanges(d, S.emptyState('u1')), 'entries', 'u1');
+  assert.deepEqual(Object.keys(row).sort(), ['added_later', 'area', 'changed_at', 'deleted', 'id', 'kind',
+    'logged_at', 'nick', 'night', 'product', 'product_id', 'routine', 'user_id']);
+});
+test('only real changes are pending, and an undo becomes a delete', () => {
+  const d = log([[1, 'cosrx'], [2, 'serum']], start());
+  let st = synced(d);
+  assert.equal(S.hasPending(st), false);
+  const undone = R.removeEntry(d, d.entries[1].id);
+  st = S.findChanges(undone, st);
+  assert.deepEqual(Object.keys(st.pending.entries), [d.entries[1].id]);
+  assert.equal(st.pending.entries[d.entries[1].id].json, null);
+  const [row] = S.rowsToPush(undone, st, 'entries', 'u1');
+  assert.equal(row.deleted, true);
+  assert.equal(row.product_id, 'serum');
+  st = S.markPushed(st, 'entries', st.pending.entries);
+  assert.equal(S.hasPending(st), false);
+  assert.equal(st.base.entries[d.entries[1].id], undefined);
+});
+test('a change keeps the time it was first made until it changes again', () => {
+  const d = mine();
+  let st = synced(d);
+  const e1 = R.editRoutine(d, 'serum', { name: 'Serum A' });
+  st = S.findChanges(e1, st, new Date('2026-12-15T11:00:00Z'));
+  st = S.findChanges(e1, st, new Date('2026-12-15T12:00:00Z'));
+  assert.equal(st.pending.routines.serum.at, '2026-12-15T11:00:00.000Z');
+  st = S.findChanges(R.editRoutine(e1, 'serum', { name: 'Serum B' }), st, new Date('2026-12-15T13:00:00Z'));
+  assert.equal(st.pending.routines.serum.at, '2026-12-15T13:00:00.000Z');
+});
+test('a change made while sending stays pending', () => {
+  const d = mine();
+  let st = S.findChanges(R.editRoutine(d, 'serum', { name: 'A' }), synced(d), new Date('2026-12-15T11:00:00Z'));
+  const sent = { ...st.pending.routines };
+  st = S.findChanges(R.editRoutine(d, 'serum', { name: 'B' }), st, new Date('2026-12-15T11:00:05Z'));
+  st = S.markPushed(st, 'routines', sent);
+  assert.equal(JSON.parse(st.pending.routines.serum.json).name, 'B');
+});
+test('entries from another device are added in order; an undo there removes it here', () => {
+  const d = log([[1, 'cosrx'], [3, 'serum']], start());
+  const st = synced(d);
+  const other = log([[2, 'serum']], d);
+  const newEntry = other.entries.find((e) => e.night === night(2));
+  const row = asRow(other, st, 'entries', newEntry.id, '2026-12-15T12:00:00.000Z');
+  let r = S.applyRows(d, st, 'entries', [row]);
+  assert.deepEqual(r.data.entries.map((e) => e.night), [night(1), night(2), night(3)]);
+  assert.equal(S.hasPending(S.findChanges(r.data, r.state)), false);
+  r = S.applyRows(r.data, r.state, 'entries', [{ ...row, deleted: true, changed_at: '2026-12-15T13:00:00.000Z' }]);
+  assert.deepEqual(r.data.entries.map((e) => e.night), [night(1), night(3)]);
+});
+test('the most recent edit of a routine wins, whichever arrives last', () => {
+  const d = mine();
+  const base = synced(d);
+  const there = R.editRoutine(d, 'serum', { name: 'Edited there' });
+  const here = R.editRoutine(d, 'serum', { name: 'Edited here' });
+  // Edited here later than there: the phone keeps its edit.
+  let st = S.findChanges(here, base, new Date('2026-12-15T12:00:00Z'));
+  let r = S.applyRows(here, st, 'routines', [asRow(there, base, 'routines', 'serum', '2026-12-15T11:00:00.000Z')]);
+  assert.equal(r.data.routines.find((x) => x.id === 'serum').name, 'Edited here');
+  assert.ok(r.state.pending.routines.serum);
+  // Edited there later: the other device's edit wins.
+  st = S.findChanges(here, base, new Date('2026-12-15T10:30:00Z'));
+  r = S.applyRows(here, st, 'routines', [asRow(there, base, 'routines', 'serum', '2026-12-15T11:00:00.000Z')]);
+  assert.equal(r.data.routines.find((x) => x.id === 'serum').name, 'Edited there');
+  assert.equal(r.state.pending.routines.serum, undefined);
+});
+test('routines from the account come in their order', () => {
+  const d = mine();
+  const st = S.findChanges(d, S.emptyState('u1'));
+  const rows = S.rowsToPush(d, st, 'routines', 'u1').reverse();
+  const r = S.applyRows(R.emptyData(), S.emptyState('u1'), 'routines', rows);
+  assert.deepEqual(r.data.routines.map((x) => x.id), d.routines.map((x) => x.id));
+});
+test('two routines given the same marker on two devices are told apart', () => {
+  const d = mine();
+  const clash = { ...d, routines: [...d.routines, { ...d.routines[0], id: 'other', name: 'Other', marker: 'ring' }] };
+  const fixed = S.repairMarkers(clash);
+  assert.equal(new Set(fixed.routines.map((x) => x.marker)).size, fixed.routines.length);
+  assert.equal(fixed.routines[0].marker, 'ring');
+  R.checkData(fixed);
+});
+
 console.log('Updates');
 test('every app file has the same version', () => {
-  for (const file of ['index.html', 'style.css', 'rules.js', 'app.js', 'service-worker.js']) {
+  for (const file of ['index.html', 'style.css', 'rules.js', 'app.js', 'sync.js', 'service-worker.js']) {
     const found = fs.readFileSync(path.join(__dirname, '..', file), 'utf8').match(/routine-tracker-v\d+/g);
     assert.deepEqual([...new Set(found)], [R.VERSION], file);
   }

@@ -2,13 +2,14 @@
 // and new files never mix. It also works offline.
 //
 // To release an update, change this version here and in index.html, style.css,
-// rules.js and app.js. Without a new version, phones keep the files they have.
-const CACHE_NAME = 'routine-tracker-v15';
+// rules.js, app.js and sync.js. Without a new version, phones keep the files they have.
+const CACHE_NAME = 'routine-tracker-v16';
 const VERSIONED = [
   './index.html',
   './style.css',
   './rules.js',
   './app.js',
+  './sync.js',
 ];
 const OTHER = [
   './manifest.json',

@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en" data-version="routine-tracker-v15">
+<html lang="en" data-version="routine-tracker-v16">
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
@@ -52,12 +52,19 @@
   </header>
 
   <section class="section">
+    <h2>Account</h2>
+    <article class="card" id="account-card"></article>
+  </section>
+
+  <section class="section">
     <h2>Backup</h2>
     <article class="card">
       <p class="first">Save a copy of everything you've logged as a file, before changing your routines.</p>
       <div class="card-actions">
         <button id="export-log" class="primary" type="button">Export my log</button>
+        <button id="import-log" type="button">Import a log</button>
       </div>
+      <input id="import-file" type="file" accept=".json,application/json" hidden />
       <p class="meta" id="export-status"></p>
     </article>
   </section>
@@ -87,6 +94,7 @@
 </div>
 
 <script src="rules.js"></script>
+<script src="sync.js"></script>
 <script src="app.js"></script>
 <script>
   const root = document.documentElement;

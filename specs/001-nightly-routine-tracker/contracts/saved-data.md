@@ -46,4 +46,6 @@ start has a valid date and area. A record that fails is never overwritten.
 { "app": "Routine Tracker", "exportedAt": "ISO date-time", "data": { …the saved record… } }
 ```
 
-"Import a log" (planned with Supabase) will read this format.
+"Import a log" reads this format (spec 002). Since v16 the record is version 8, saved under
+`routineTracker.v8`: the same as below except that entries have no `marker`. See
+`specs/002-account-sync/contracts/import-file.md`.

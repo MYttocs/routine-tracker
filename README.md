@@ -3,7 +3,8 @@
 A small web app for the iPhone home screen that answers one question: what do I use tonight?
 Anyone can enter their own routines: every night, once every N nights, a cycle or a treatment,
 for the face, the chin or the hair. A new person starts with no routines. Suggestions come from
-what was logged. Everything is saved on the phone. The examples below use one person's
+what was logged. Everything is saved on the phone, and people who sign in (optional) also keep
+it online and on other devices. The examples below use one person's
 routine (a nightly serum, a COSRX BHA every 7 nights, a chin cream and a 3:1 hair mask cycle).
 
 It follows the routine entered in it and doesn't replace medical advice.
@@ -16,8 +17,10 @@ It follows the routine entered in it and doesn't replace medical advice.
 | `style.css` | Dark theme and layout |
 | `rules.js` | Products, rules and saving (no screen code, so it can be tested) |
 | `app.js` | Screens and the sheet flows |
+| `sync.js` | Optional account: email sign-in and saving online (Supabase) |
 | `service-worker.js` | Offline support; updates all files as one set |
-| `tests/rules.test.js` | Checks the rules, saved data and file versions |
+| `tests/rules.test.js` | Checks the rules, saved data, import, sync logic and file versions |
+| `supabase/` | The online database: tables and security (`schema.sql`), a security check, setup steps |
 
 ## Products and rules
 
@@ -68,14 +71,23 @@ freed.
 The gear at the top opens Settings:
 
 - **Export my log** saves everything as a `.json` file (on the iPhone, through the share
-  sheet, for example to Files). There's no import yet.
+  sheet, for example to Files).
+- **Import a log** reads such a file (from any version) and adds only what isn't in the app yet,
+  after showing what it will add. Nothing already in the app changes, and importing the same
+  file twice adds nothing.
+- **Account** (optional): sign in with your email and a 6-digit code from the email. While
+  signed in, every change is saved online when there's a connection, and other devices signed
+  into the same account get it. The app always works from the phone's copy, offline too, and
+  sends waiting changes later; Settings says whether everything is saved online. Signing out
+  removes the log from the phone (it stays in the account), after warning about any changes
+  not saved online yet.
 - Each routine can be **edited** (names; N nights and careful mode, cycle length or treatment
   length and start date; marker), **paused** or **deleted**. Its id, area and rule type don't change. In the
   marker picker, shapes used by other routines are faded and can't be chosen.
 - A paused routine isn't suggested, asked about or shown in Track. Its past entries stay.
   A treatment's days keep counting while it's paused.
 - A deleted routine is removed for good. Its entries stay in History.
-- Every entry saves the name, short name, area and marker it was logged with, so editing or
+- Every entry saves the name, short name and area it was logged with, so editing or
   deleting a routine never changes History.
 - **New routine** asks for the kind, then the area (face, chin or hair) and settings. A new
   "once every N nights" routine asks when it was last used. The short name is optional. The
@@ -122,11 +134,19 @@ The gear at the top opens Settings:
 
 ## Saved data
 
-Data is saved in the browser under `routineTracker.v7`. Logs from older versions are converted
-once, and the originals (`routineTracker.v6`, `routineTracker.v5`, `routineTracker.v4`, `routineTracker.v3`,
+Data is saved in the browser under `routineTracker.v8`. Logs from older versions are converted
+once, and the originals (`routineTracker.v7`, `routineTracker.v6`, `routineTracker.v5`, `routineTracker.v4`, `routineTracker.v3`,
 `routineTracker.v2` and
 `routineTracker.skincare.log`) are kept as backups. If the saved data can't be read, the app
 stops and shows a message instead of starting empty.
+
+When signed in, the session is kept under `routineTracker.session` and what's waiting to be sent
+under `routineTracker.sync`. Online, each item is one row in the table of its kind
+(`routines`, `entries`, `answers`, `starts`, `treatments`), and row-level security lets each
+person reach only their own rows. Only names, settings, dates, times and answers are stored.
+An undo is saved as `deleted = true` so it reaches every device, and when the same item changes
+on two devices, the most recent change wins. The app holds only the project URL and the
+publishable key, which are public by design; see `supabase/README.md` for the setup.
 
 ## Running the checks
 
@@ -136,8 +156,8 @@ node tests/rules.test.js
 
 ## Releasing an update
 
-Change the version (`routine-tracker-v15`) to the next number in `index.html`, `style.css`,
-`rules.js`, `app.js` and `service-worker.js`. **Without a new version, phones keep the old
+Change the version (`routine-tracker-v16`) to the next number in `index.html`, `style.css`,
+`rules.js`, `app.js`, `sync.js` and `service-worker.js`. **Without a new version, phones keep the old
 files.** The checks fail if the versions don't match. Then push to `main`.
 
 Phones look for updates when the app is opened. A new version is used only once all its files

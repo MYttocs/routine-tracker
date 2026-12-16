@@ -4,9 +4,9 @@
 // In the browser this file defines a global `Rules`.
 
 (function (root) {
-  // Must match the version in index.html, app.js, style.css and
+  // Must match the version in index.html, app.js, sync.js, style.css and
   // service-worker.js, so old and new files never run together.
-  const VERSION = 'routine-tracker-v15';
+  const VERSION = 'routine-tracker-v16';
 
   // A "night" runs from 4:00 am to 3:59 am the next day, so logging at
   // 3 am after a late night still counts for the evening before.
@@ -14,7 +14,8 @@
   // Tonight's sheet only opens between 7 pm and 4 am.
   const EVENING_START_HOUR = 19;
 
-  const STORAGE_KEY = 'routineTracker.v7';
+  const STORAGE_KEY = 'routineTracker.v8';
+  const V7_STORAGE_KEY = 'routineTracker.v7';
   const V6_STORAGE_KEY = 'routineTracker.v6';
   const V5_STORAGE_KEY = 'routineTracker.v5';
   const V4_STORAGE_KEY = 'routineTracker.v4';
@@ -87,7 +88,7 @@
   // renaming or deleting a routine never changes them in History.
   function emptyData() {
     return {
-      version: 7,
+      version: 8,
       routines: [],
       entries: [],
       starts: {},
@@ -349,7 +350,6 @@
   //   kind: 'used' | 'skipped' ('unsure' only in entries from older versions),
   //   productId, product: name at the time of logging (both null unless used),
   //   nick: short name at the time (null unless used), area: 'face' | 'chin' | 'hair',
-  //   marker: the product's marker at the time (null unless used),
   //   loggedAt: ISO string, addedLater: boolean
   // Saving the names means editing or deleting a routine never changes History.
   // }
@@ -409,7 +409,6 @@
       product: product ? product.name : null,
       nick: product ? product.nick : null,
       area: where,
-      marker: product ? product.marker : null,
       loggedAt: now.toISOString(),
       addedLater,
     };
@@ -926,6 +925,20 @@
     return { ...old, version: 7, routines, answers, starts };
   }
 
+  // Version 8: entries no longer save their own marker. Past days always
+  // showed the routine's current marker, so nothing on screen changes.
+  function migrateV7(old) {
+    if (!isObject(old) || old.version !== 7 || !Array.isArray(old.entries)) {
+      throw new Error("Can't read the saved entries");
+    }
+    const entries = old.entries.map((e) => {
+      if (!isObject(e)) return e;
+      const { marker, ...rest } = e;
+      return rest;
+    });
+    return { ...old, version: 8, entries };
+  }
+
   const isCount = (n) => Number.isInteger(n) && n >= 1;
 
   function checkRoutine(r) {
@@ -945,7 +958,7 @@
   // Throws if the data isn't complete and readable.
   function checkData(data) {
     const check = (ok, what) => { if (!ok) throw new Error(`Can't read the saved ${what}`); };
-    check(isObject(data) && data.version === 7, 'data version');
+    check(isObject(data) && data.version === 8, 'data version');
     check([data.routines, data.entries, data.answers].every(Array.isArray), 'lists');
     check(isObject(data.starts) && isObject(data.treatments), 'routine status');
     for (const r of data.routines) check(checkRoutine(r), 'routine');
@@ -978,6 +991,7 @@
     const raw = storage.getItem(STORAGE_KEY);
     if (raw !== null) return checkData(JSON.parse(raw));
 
+    const v7 = storage.getItem(V7_STORAGE_KEY);
     const v6 = storage.getItem(V6_STORAGE_KEY);
     const v5 = storage.getItem(V5_STORAGE_KEY);
     const v4 = storage.getItem(V4_STORAGE_KEY);
@@ -985,20 +999,22 @@
     const v2 = storage.getItem(V2_STORAGE_KEY);
     const v1 = storage.getItem(V1_STORAGE_KEY);
     // Nothing saved yet: a new person starts with no routines.
-    if ([v6, v5, v4, v3, v2, v1].every((v) => v === null)) return emptyData();
+    if ([v7, v6, v5, v4, v3, v2, v1].every((v) => v === null)) return emptyData();
 
     // Each older version is converted step by step; the originals stay.
     let data;
-    if (v6 !== null) {
-      data = JSON.parse(v6);
+    if (v7 !== null) {
+      data = JSON.parse(v7);
+    } else if (v6 !== null) {
+      data = migrateV6(JSON.parse(v6));
     } else {
       if (v5 !== null) data = JSON.parse(v5);
       else if (v4 !== null) data = migrateV4(JSON.parse(v4));
       else if (v3 !== null) data = migrateV4(migrateV3(JSON.parse(v3)));
       else data = migrateV4(migrateV2(v2 !== null ? JSON.parse(v2) : migrateV1(JSON.parse(v1))));
-      data = migrateV5(data);
+      data = migrateV6(migrateV5(data));
     }
-    data = migrateV6(data);
+    data = migrateV7(data);
     checkData(data);
     saveData(data, storage);
     return data;
@@ -1011,10 +1027,93 @@
     if (storage.getItem(STORAGE_KEY) !== text) throw new Error('The data was not saved');
   }
 
+  // Removes everything this app saved on the phone, including the older
+  // copies, and leaves an empty record so loadData can't rebuild the log from
+  // a backup. Used when signing out.
+  function clearData(storage = root.localStorage) {
+    const backups = [V7_STORAGE_KEY, V6_STORAGE_KEY, V5_STORAGE_KEY, V4_STORAGE_KEY,
+      V3_STORAGE_KEY, V2_STORAGE_KEY, V1_STORAGE_KEY];
+    saveData(emptyData(), storage);
+    for (const key of backups) storage.removeItem(key);
+  }
+
+  // ---------- Import a log ----------
+  // Reads a file made by "Export my log" (any version from 5 on) through the
+  // same migrations as the app's own saved data, then adds only what isn't
+  // in `current` yet. Nothing already there is changed or removed.
+  // Returns { data, added: { routines, entries, answers, starts, treatments } }.
+  // Throws an Error whose message can be shown as it is.
+  const NOT_AN_EXPORT = "This file isn't a Routine Tracker export. Nothing was changed.";
+  const UNREADABLE = "This file couldn't be read. Nothing was changed.";
+
+  function memoryStorage() {
+    const items = new Map();
+    return {
+      getItem: (k) => (items.has(k) ? items.get(k) : null),
+      setItem: (k, v) => { items.set(k, String(v)); },
+      removeItem: (k) => { items.delete(k); },
+    };
+  }
+
+  function importData(current, text) {
+    let file;
+    try {
+      file = JSON.parse(text);
+    } catch (err) {
+      throw new Error(NOT_AN_EXPORT);
+    }
+    const keyFor = { 8: STORAGE_KEY, 7: V7_STORAGE_KEY, 6: V6_STORAGE_KEY, 5: V5_STORAGE_KEY };
+    if (!isObject(file) || file.app !== 'Routine Tracker' || !isObject(file.data) || !keyFor[file.data.version]) {
+      throw new Error(NOT_AN_EXPORT);
+    }
+    let incoming;
+    try {
+      const mem = memoryStorage();
+      mem.setItem(keyFor[file.data.version], JSON.stringify(file.data));
+      incoming = loadData(mem);
+    } catch (err) {
+      throw new Error(UNREADABLE);
+    }
+
+    const added = { routines: 0, entries: 0, answers: 0, starts: 0, treatments: 0 };
+    let data = { ...current, routines: [...current.routines] };
+    const productIds = new Set(products(current).map((p) => p.id));
+    for (const r of incoming.routines) {
+      if (routineById(data, r.id)) continue;
+      const ids = productsOfRoutines([r]).map((p) => p.id);
+      if (ids.some((id) => productIds.has(id))) throw new Error(UNREADABLE);
+      ids.forEach((id) => productIds.add(id));
+      const marker = r.marker && !markerOwner(data, r.marker) ? r.marker : nextMarker(data);
+      data.routines.push({ ...r, marker });
+      added.routines++;
+    }
+    for (const list of ['entries', 'answers']) {
+      const have = new Set(current[list].map((x) => x.id));
+      const fresh = incoming[list].filter((x) => !have.has(x.id));
+      data = { ...data, [list]: [...current[list], ...fresh] };
+      added[list] = fresh.length;
+    }
+    for (const map of ['starts', 'treatments']) {
+      const merged = { ...current[map] };
+      for (const [id, value] of Object.entries(incoming[map])) {
+        if (merged[id]) continue;
+        merged[id] = value;
+        added[map]++;
+      }
+      data = { ...data, [map]: merged };
+    }
+    try {
+      checkData(data);
+    } catch (err) {
+      throw new Error(UNREADABLE);
+    }
+    return { data, added };
+  }
+
   // loadData/saveData are deliberately not called load/save: an older app.js
   // must fail to start with this file instead of mixing data formats.
   const Rules = {
-    VERSION, STORAGE_KEY, V6_STORAGE_KEY, V5_STORAGE_KEY, V4_STORAGE_KEY, V3_STORAGE_KEY, V2_STORAGE_KEY, V1_STORAGE_KEY,
+    VERSION, STORAGE_KEY, V7_STORAGE_KEY, V6_STORAGE_KEY, V5_STORAGE_KEY, V4_STORAGE_KEY, V3_STORAGE_KEY, V2_STORAGE_KEY, V1_STORAGE_KEY,
     AREAS, MARKERS, emptyData,
     products, productById, logOf, productsIn, cyclesIn,
     LIMITS, routineById, routineProblem, editRoutine, setPaused,
@@ -1025,7 +1124,7 @@
     confirmedUses, intervalStatus, dueSince, intervalsIn, slotSuggestion, aloneTonight, slotAreas, openingSheet, nearbyUse,
     treatmentStatus, treatmentCovers, startTreatment, canUndoStart, undoStartTreatment,
     keepTreatmentGoing, finishTreatment, setTreatmentStart, START_AHEAD_DAYS,
-    cycleStatus, loadData, saveData,
+    cycleStatus, loadData, saveData, clearData, importData, checkData, memoryStorage,
   };
 
   if (typeof module !== 'undefined' && module.exports) module.exports = Rules;
